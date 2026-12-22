@@ -1,0 +1,39 @@
+services:
+  askcorp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: askcorp-concierge
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      APP_DB_PATH: /app/data/askcorp.db
+      CHECKPOINT_DB_PATH: /app/data/langgraph_checkpoints.db
+    volumes:
+      - askcorp_data:/app/data
+      - ./data/docs:/app/data/docs
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Optional: run the FastMCP tool server standalone for external MCP clients
+  askcorp-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: askcorp-mcp-server
+    profiles: ["mcp"]
+    env_file:
+      - .env
+    command: ["python", "-m", "mcp_server.server"]
+    volumes:
+      - askcorp_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  askcorp_data:

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Environment & Secrets (NEVER commit API keys!)
+.env
+.env.local
+
+# Personal notes (kept local only)
+INTERVIEW_PREP_GUIDE.md
+
+# Local SQLite databases & vector indexes (rebuilt automatically on startup)
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/faiss_index/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
