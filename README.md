@@ -9,7 +9,7 @@
 [![LangGraph](https://img.shields.io/badge/LangGraph-StateGraph%20%2B%20HITL-1C3C3C?style=for-the-badge)](https://langchain-ai.github.io/langgraph/)
 [![FastMCP](https://img.shields.io/badge/FastMCP-SQLite%20Tools-6366F1?style=for-the-badge)](https://github.com/jlowin/fastmcp)
 [![Docker](https://img.shields.io/badge/Docker-Multi--Stage%20Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
-[![API Cost](https://img.shields.io/badge/API%20Cost-$0.00%20Free%20Tier-10B981?style=for-the-badge)](#optional-free-cloud-integrations)
+[![API Cost](https://img.shields.io/badge/API%20Cost-Free%20tier%20%7C%20optional%20paid-10B981?style=for-the-badge)](#optional-free-cloud-integrations)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge)](LICENSE)
 
 </div>
@@ -88,7 +88,7 @@ Switch to a `MANAGER` or `ADMIN` persona to inspect frozen `SqliteSaver` checkpo
 ![AskCorp HITL Approval Inbox](docs/screenshots/03-hitl-approvals.png)
 
 ### 4. Observability, Trace Waterfall & 15-Case LLM-as-a-Judge Eval Scorecard
-Track total runs, end-to-end latency, token usage, blocked prompt injections, PII redactions, HITL pauses, `$0.00` cost, and run the automated 15-case Golden Evaluation Suite directly from the UI.
+Track total runs, end-to-end latency, token usage, blocked prompt injections, PII redactions, HITL pauses, estimated API costs, and run the automated 15-case Golden Evaluation Suite directly from the UI.
 
 ![AskCorp Observability and LLM-as-a-Judge Evals](docs/screenshots/04-observability-evals.png)
 
@@ -112,7 +112,7 @@ Interactive architecture reference and live catalog of all 9 least-privilege Fas
 | **Enterprise Tools** | **FastMCP** over SQLite | Standardized least-privilege Read/Write MCP tools across HR, IT, and Finance |
 | **Hybrid RAG** | **FAISS** (`FastEmbed` ONNX) + **BM25Okapi** + **RRF** | Combines semantic search with exact keyword matching, metadata filters & inline citations |
 | **Safety Guardrails** | Prompt Injection Detector + Regex PII Redactor | Blocks jailbreaks/SQL/HITL bypasses & redacts emails/cards/SSN/PAN/Aadhaar before LLM |
-| **LLM Router (Free)** | **Google Gemini** (OpenAI-compat) + **OpenRouter Free** | Multi-model fallback on 503/429 + live model switcher in UI (`$0.00` cost) |
+| **LLM Router** | **Google Gemini** (OpenAI-compat) + **OpenRouter Free** + **Grok 4.7** (opt-in) | Multi-model fallback on 503/429 + live model switcher; optional paid Grok (never a fallback) |
 | **Auth & Security** | **Google OAuth2 / OIDC** + **Enterprise SSO IdP** + **JWT & RBAC** | Employee / Manager / Admin persona roles gating HITL approvals & Admin actions |
 | **Observability** | **Langfuse** `CallbackHandler` + Local SQLite Trace Explorer | Live node-by-node span waterfall, latency, tokens, guardrail metrics & audit logs |
 | **Evaluations** | **Pytest** + **15-Case Golden Dataset** + **LLM-as-a-Judge** | Automated quality gates for routing accuracy, groundedness (1–5), HITL & security |
@@ -132,7 +132,7 @@ AskCorp/
 │   │   ├── guardrails.py          # Pre-LLM prompt injection defense + PII redactor
 │   │   └── workflow.py            # LangGraph StateGraph, Supervisor, Specialists & HITL interrupt()
 │   ├── llm/
-│   │   └── router.py              # Free-tier Gemini & OpenRouter router with automatic fallback
+│   │   └── router.py              # Free-tier Gemini/OpenRouter and optional opt-in Grok Responses
 │   ├── observability/
 │   │   └── telemetry.py           # Langfuse CallbackHandler + SQLite span waterfall store
 │   ├── rag/
@@ -344,6 +344,7 @@ Zero code changes required — just populate the corresponding variables in `.en
 
 - **Langfuse Cloud (Free Tier)**: Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (from [cloud.langfuse.com](https://cloud.langfuse.com)) to stream every LangGraph execution trace to Langfuse Cloud alongside the built-in SQLite Trace Explorer.
 - **Google OAuth 2.0 / OIDC**: Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` with authorized redirect URI `http://localhost:8000/api/auth/google/callback`.
+- **Optional Grok 4.7 (paid):** Set `GROK_ENABLED=true` and supply your own `XAI_API_KEY` server-side; leave both unset for the original free-tier workflow. Select Grok 4.7 from the chat dropdown, or set `DEFAULT_LLM_PROVIDER=grok`. Requests use the [official Responses endpoint](https://docs.grok.com/developers/grok-4-7), with storage disabled, low reasoning effort and a 4096-token output cap. Grok is never a fallback from free providers, and Grok failures do not transmit prompts to a different provider. Use synthetic data only unless you have an appropriate data agreement; the storage option is not a guarantee of provider retention behavior. The dashboard estimates token charges using standard-context listed rates ($2/M input, $6/M output, without cache discounts; checked 2026-12-24). This is not an invoice or a spending cap. Check actual [provider pricing](https://docs.grok.com/developers/models/grok-4.7) and console usage. See the [Grok quickstart and offline smoke workflow](docs/grok-quickstart.md) for a reproducible, credential-free HTTP-contract and app-level test; live API quality and costs have not been verified.
 - **OpenRouter Free Models**: Set `OPENROUTER_API_KEY` (from [openrouter.ai/keys](https://openrouter.ai/keys)) to live-switch between Gemini Flash, Llama 3.3 70B, Qwen 2.5 72B, and DeepSeek R1 free models directly from the chat UI dropdown.
 
 ---

@@ -1,1 +1,1 @@
-"""Multi-provider free LLM router package (Gemini + OpenRouter)."""
+"""Multi-provider LLM router (Gemini, OpenRouter, opt-in Grok)."""

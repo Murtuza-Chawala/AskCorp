@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "askcorp-local-dev-jwt-secret-key-2026"
     session_expire_hours: int = 12
 
-    # LLM Providers (Free Tier: Gemini & OpenRouter)
+    # LLM Providers (Gemini/OpenRouter free tier, opt-in paid Grok)
     default_llm_provider: str = "gemini"
     default_gemini_model: str = "gemini-flash-lite-latest"
     gemini_fallback_models: str = "gemini-3.5-flash,gemini-3-flash-preview"
@@ -27,6 +27,18 @@ class Settings(BaseSettings):
 
     openrouter_api_key: str = ""
     default_openrouter_model: str = "meta-llama/llama-3.3-70b-instruct:free"
+
+    # Explicit opt-in: Grok API requests may be billed. Never fall back to Grok.
+    grok_enabled: bool = False
+    xai_api_key: str = ""
+    default_grok_model: str = "grok-4.7"
+
+    def default_model_for(self, provider: str) -> str:
+        return {
+            "gemini": self.default_gemini_model,
+            "openrouter": self.default_openrouter_model,
+            "grok": self.default_grok_model,
+        }.get(provider.strip().lower(), self.default_gemini_model)
 
     # Langfuse Observability (optional free cloud tier)
     langfuse_public_key: str = ""

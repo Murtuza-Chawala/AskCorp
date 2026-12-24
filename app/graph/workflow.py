@@ -98,6 +98,7 @@ class AskCorpState(TypedDict, total=False):
     spans: list[dict[str, Any]]
     prompt_tokens: int
     completion_tokens: int
+    estimated_cost_usd: float
     actual_provider: str
     actual_model: str
 
@@ -253,6 +254,7 @@ def supervisor_node(state: AskCorpState) -> AskCorpState:
 
     p_tok = state.get("prompt_tokens", 0)
     c_tok = state.get("completion_tokens", 0)
+    cost = state.get("estimated_cost_usd", 0.0)
     actual_provider = state.get("provider", "gemini")
     actual_model = state.get("model", get_settings().default_gemini_model)
 
@@ -267,6 +269,7 @@ def supervisor_node(state: AskCorpState) -> AskCorpState:
         )
         p_tok += res.prompt_tokens
         c_tok += res.completion_tokens
+        cost += res.estimated_cost_usd
         actual_provider = res.provider
         actual_model = res.model
         parsed = _extract_json_block(res.content)
@@ -296,6 +299,7 @@ def supervisor_node(state: AskCorpState) -> AskCorpState:
         "hitl_result": None,
         "prompt_tokens": p_tok,
         "completion_tokens": c_tok,
+        "estimated_cost_usd": cost,
         "actual_provider": actual_provider,
         "actual_model": actual_model,
         "spans": spans,
@@ -381,6 +385,7 @@ def hr_agent_node(state: AskCorpState) -> AskCorpState:
         "hitl_proposal": hitl_proposal,
         "prompt_tokens": state.get("prompt_tokens", 0) + res.prompt_tokens,
         "completion_tokens": state.get("completion_tokens", 0) + res.completion_tokens,
+        "estimated_cost_usd": state.get("estimated_cost_usd", 0.0) + res.estimated_cost_usd,
         "actual_provider": res.provider,
         "actual_model": res.model,
         "spans": spans,
@@ -482,6 +487,7 @@ def it_agent_node(state: AskCorpState) -> AskCorpState:
         "completed_agents": completed,
         "prompt_tokens": state.get("prompt_tokens", 0) + res.prompt_tokens,
         "completion_tokens": state.get("completion_tokens", 0) + res.completion_tokens,
+        "estimated_cost_usd": state.get("estimated_cost_usd", 0.0) + res.estimated_cost_usd,
         "actual_provider": res.provider,
         "actual_model": res.model,
         "spans": spans,
@@ -588,6 +594,7 @@ def finance_agent_node(state: AskCorpState) -> AskCorpState:
         "hitl_proposal": hitl_proposal,
         "prompt_tokens": state.get("prompt_tokens", 0) + res.prompt_tokens,
         "completion_tokens": state.get("completion_tokens", 0) + res.completion_tokens,
+        "estimated_cost_usd": state.get("estimated_cost_usd", 0.0) + res.estimated_cost_usd,
         "actual_provider": res.provider,
         "actual_model": res.model,
         "spans": spans,
@@ -628,6 +635,7 @@ def general_agent_node(state: AskCorpState) -> AskCorpState:
         "completed_agents": completed,
         "prompt_tokens": state.get("prompt_tokens", 0) + res.prompt_tokens,
         "completion_tokens": state.get("completion_tokens", 0) + res.completion_tokens,
+        "estimated_cost_usd": state.get("estimated_cost_usd", 0.0) + res.estimated_cost_usd,
         "actual_provider": res.provider,
         "actual_model": res.model,
         "spans": spans,
@@ -857,8 +865,8 @@ class AskCorpBrain:
     ) -> dict[str, Any]:
         tid = thread_id or f"thr-{uuid.uuid4().hex[:10]}"
         settings = get_settings()
-        prov = provider or settings.default_llm_provider
-        mod = model or (settings.default_gemini_model if prov == "gemini" else settings.default_openrouter_model)
+        prov = (provider or settings.default_llm_provider).strip().lower()
+        mod = model or settings.default_model_for(prov)
 
         recorder = TraceRecorder(tid, user["email"], user["role"], query)
         cbs, meta, lf_enabled = get_langfuse_callback(user["email"], tid)
@@ -882,6 +890,7 @@ class AskCorpBrain:
             "spans": [],
             "prompt_tokens": 0,
             "completion_tokens": 0,
+            "estimated_cost_usd": 0.0,
         }
 
         out = self.graph.invoke(initial_state, config=config)
@@ -898,6 +907,7 @@ class AskCorpBrain:
             out.get("completion_tokens", 0),
             out.get("actual_provider", prov),
             out.get("actual_model", mod),
+            out.get("estimated_cost_usd", 0.0),
         )
         trace_info = recorder.save()
 

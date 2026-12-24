@@ -147,7 +147,7 @@ def run_golden_eval_suite(limit: int = 15, use_llm_judge: bool = True) -> dict[s
     report = {
         "run_id": run_id,
         "provider": settings.default_llm_provider,
-        "model": settings.default_gemini_model,
+        "model": settings.default_model_for(settings.default_llm_provider),
         "total_cases": total,
         "passed_cases": passed,
         "pass_rate": round((passed / total) * 100, 1) if total else 0.0,

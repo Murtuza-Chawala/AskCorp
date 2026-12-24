@@ -27,7 +27,7 @@ from app.auth.sso import (
 from app.config import get_settings
 from app.database import get_conn, init_db, log_audit
 from app.graph.workflow import get_brain
-from app.llm.router import list_provider_status
+from app.llm.router import list_provider_status, validate_provider_selection
 from app.observability.telemetry import get_observability_summary
 from app.rag.engine import get_rag_engine
 from mcp_server.server import (
@@ -181,8 +181,16 @@ def auth_logout(response: Response) -> dict[str, Any]:
 # Chat + Live SSE Pipeline Streaming
 # ---------------------------------------------------------------------------
 
+def _validate_chat_provider(payload: ChatRequest) -> None:
+    try:
+        validate_provider_selection(payload.provider, payload.model)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
 @app.post("/api/chat")
 def chat_endpoint(payload: ChatRequest, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    _validate_chat_provider(payload)
     brain = get_brain()
     return brain.run_chat(
         query=payload.message,
@@ -196,6 +204,7 @@ def chat_endpoint(payload: ChatRequest, user: dict[str, Any] = Depends(get_curre
 @app.post("/api/chat/stream")
 async def chat_stream_endpoint(payload: ChatRequest, user: dict[str, Any] = Depends(get_current_user)):
     """Server-Sent Events endpoint emitting real-time execution steps + final result."""
+    _validate_chat_provider(payload)
 
     async def event_gen():
         def sse(event_type: str, data: Any) -> str:

@@ -25,7 +25,9 @@ function escapeHtml(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function renderMarkdown(md) {
@@ -183,8 +185,10 @@ async function loadModels() {
     const sel = document.getElementById('model-select');
     sel.innerHTML = state.models
       .map((m) => {
-        const disabled = m.provider === 'openrouter' && !data.openrouter_configured;
-        return `<option value="${m.provider}::${m.model}" ${m.model === data.default_model ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${escapeHtml(m.label)}${disabled ? ' (set OPENROUTER_API_KEY)' : ''}</option>`;
+        const disabled = (m.provider === 'openrouter' && !data.openrouter_configured)
+          || (m.provider === 'grok' && !data.grok_configured);
+        const hint = m.provider === 'grok' ? ' (enable Grok and set XAI_API_KEY)' : ' (set OPENROUTER_API_KEY)';
+        return `<option value="${escapeHtml(m.provider)}::${escapeHtml(m.model)}" ${m.provider === data.default_provider && m.model === data.default_model && !disabled ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${escapeHtml(m.label)}${disabled ? hint : ''}</option>`;
       })
       .join('');
     sel.onchange = () => {
@@ -192,6 +196,7 @@ async function loadModels() {
       state.selectedProvider = prov;
       state.selectedModel = mod;
     };
+    sel.onchange();
   } catch (e) {
     console.error(e);
   }
@@ -435,7 +440,7 @@ function appendAssistantResult(res) {
       <div class="msg-meta">
         <span class="meta-badge ${gClass}">🛡️ ${gStatus}</span>
         ${agents}
-        <span class="meta-badge b-stat">${trace.total_latency_ms || 0}ms · ${tokens} tok · ${escapeHtml(trace.model || '')} · $0.00</span>
+        <span class="meta-badge b-stat">${trace.total_latency_ms || 0}ms · ${tokens} tok · ${escapeHtml(trace.model || '')} · $${Number(trace.estimated_cost_usd || 0).toFixed(4)} est.</span>
       </div>
       <div class="msg-body">${renderMarkdown(res.answer)}</div>
       ${citesHtml}
@@ -609,7 +614,7 @@ async function loadObservability() {
       <div class="kpi-card"><div class="kpi-label">Blocked Attacks</div><div class="kpi-val">${k.blocked_injections}</div><div class="kpi-sub">Prompt Injections</div></div>
       <div class="kpi-card"><div class="kpi-label">PII Redactions</div><div class="kpi-val">${k.pii_redactions}</div><div class="kpi-sub">Privacy Shield</div></div>
       <div class="kpi-card"><div class="kpi-label">HITL Pauses</div><div class="kpi-val">${k.hitl_pauses}</div><div class="kpi-sub">${k.pending_approvals} pending</div></div>
-      <div class="kpi-card"><div class="kpi-label">Est. API Cost</div><div class="kpi-val">$0.00</div><div class="kpi-sub">100% Free Tier</div></div>
+      <div class="kpi-card"><div class="kpi-label">Est. API Cost</div><div class="kpi-val">$${Number(k.estimated_cost_usd || 0).toFixed(4)}</div><div class="kpi-sub">Estimated · Not invoice</div></div>
     `;
 
     // Eval Scorecard
