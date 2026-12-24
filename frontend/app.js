@@ -9,6 +9,7 @@ const state = {
   selectedProvider: 'gemini',
   selectedModel: 'gemini-flash-lite-latest',
   busy: false,
+  providerReady: false,
 };
 
 // -------------------- Utilities --------------------
@@ -93,10 +94,11 @@ async function initApp() {
 
 function renderAuthScreen() {
   const note = document.getElementById('google-sso-note');
+  document.getElementById('google-sso-btn').disabled = !state.googleSsoEnabled;
   if (state.googleSsoEnabled) {
     note.textContent = '✅ Google OAuth 2.0 / OIDC is configured and ready.';
   } else {
-    note.textContent = 'Google OAuth2 ready via .env (GOOGLE_CLIENT_ID). Use instant Enterprise SSO IdP personas below right now!';
+    note.textContent = 'Google SSO is not configured. Choose a demo persona below.';
   }
 
   const perms = {
@@ -144,7 +146,7 @@ async function demoLogin(email) {
 }
 
 async function quickSwitchPersona(email) {
-  if (!email) return;
+  if (!email || state.busy) return;
   await demoLogin(email);
   // Refresh active tab data with new RBAC role
   await Promise.all([refreshSnapshot(), loadApprovals(), loadObservability()]);
@@ -185,27 +187,45 @@ async function loadModels() {
     const sel = document.getElementById('model-select');
     sel.innerHTML = state.models
       .map((m) => {
-        const disabled = (m.provider === 'openrouter' && !data.openrouter_configured)
+        const disabled = (m.provider === 'gemini' && !data.gemini_configured)
+          || (m.provider === 'openrouter' && !data.openrouter_configured)
           || (m.provider === 'grok' && !data.grok_configured);
-        const hint = m.provider === 'grok' ? ' (enable Grok and set XAI_API_KEY)' : ' (set OPENROUTER_API_KEY)';
+        const hint = ' (not configured)';
         return `<option value="${escapeHtml(m.provider)}::${escapeHtml(m.model)}" ${m.provider === data.default_provider && m.model === data.default_model && !disabled ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${escapeHtml(m.label)}${disabled ? hint : ''}</option>`;
       })
       .join('');
+    if (sel.selectedIndex < 0 || sel.options[sel.selectedIndex]?.disabled) {
+      sel.selectedIndex = Array.from(sel.options).findIndex(o => !o.disabled);
+    }
     sel.onchange = () => {
       const [prov, mod] = sel.value.split('::');
       state.selectedProvider = prov;
       state.selectedModel = mod;
+      state.providerReady = Boolean(prov && mod && !sel.options[sel.selectedIndex]?.disabled);
+      syncComposer();
     };
     sel.onchange();
   } catch (e) {
     console.error(e);
+    state.providerReady = false;
+    syncComposer('Model availability could not be loaded. Check the server and reload.');
   }
+}
+
+function syncComposer(message) {
+  const enabled = state.providerReady && !state.busy;
+  document.getElementById('send-btn').disabled = !enabled;
+  document.getElementById('new-thread-btn').disabled = state.busy;
+  document.getElementById('model-select').disabled = state.busy;
+  document.getElementById('quick-persona-select').disabled = state.busy;
+  document.querySelectorAll('.preset-chip').forEach(b => b.disabled = !enabled);
+  document.getElementById('composer-status').textContent = message || (state.busy ? 'Working through your request…' : !state.providerReady ? 'No model configured. Set a provider key in your server environment.' : state.selectedProvider === 'grok' ? 'Grok selected · API costs may apply · estimated usage appears in traces.' : 'Model configured · trace, citations and tool calls appear after execution.');
 }
 
 // -------------------- Navigation --------------------
 
 function switchTab(tabId) {
-  document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabId));
+  document.querySelectorAll('.nav-tab').forEach((b) => { const active = b.dataset.tab === tabId; b.classList.toggle('active', active); b.setAttribute('aria-current', active ? 'page' : 'false'); });
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabId}`));
 
   if (tabId === 'approvals') loadApprovals();
@@ -252,13 +272,13 @@ function applyTraceToGraph(result) {
 // -------------------- Chat & SSE Streaming --------------------
 
 function startNewThread() {
+  if (state.busy) return;
   state.threadId = null;
   document.getElementById('thread-chip').textContent = 'New Thread';
   resetGraphUI();
   document.getElementById('chat-feed').innerHTML = `
     <div class="welcome-banner">
-      <h2>✨ Fresh Conversation Thread Started</h2>
-      <p>Pick a preset scenario above or ask anything across HR, IT, or Finance.</p>
+      <div class="welcome-mark" aria-hidden="true">A✳</div><span class="eyebrow">New conversation</span><h2>What can I help you with?</h2><p>Ask a question across HR, IT or Finance. Follow the execution trace and review policy citations, tool calls and approvals as they arrive.</p>
     </div>`;
 }
 
@@ -269,7 +289,7 @@ function sendPreset(text) {
 
 async function handleChatSubmit(e) {
   e.preventDefault();
-  if (state.busy) return;
+  if (state.busy || !state.providerReady) return;
   const input = document.getElementById('chat-input');
   const msg = input.value.trim();
   if (!msg) return;
@@ -278,7 +298,7 @@ async function handleChatSubmit(e) {
   appendUserMessage(msg);
   const thinkingId = appendThinkingMessage();
   state.busy = true;
-  document.getElementById('send-btn').disabled = true;
+  syncComposer();
 
   resetGraphUI();
   setNodeVisual('guardrail', 'active', '...');
@@ -334,6 +354,7 @@ async function handleChatSubmit(e) {
     }
 
     removeElement(thinkingId);
+    if (!finalResult) throw new Error('The request ended without a response. Please try again.');
     if (finalResult) {
       state.threadId = finalResult.thread_id;
       document.getElementById('thread-chip').textContent = finalResult.thread_id;
@@ -346,12 +367,13 @@ async function handleChatSubmit(e) {
     appendErrorMessage(err.message);
   } finally {
     state.busy = false;
-    document.getElementById('send-btn').disabled = false;
+    syncComposer();
   }
 }
 
 function appendUserMessage(text) {
   const feed = document.getElementById('chat-feed');
+  feed.querySelector('.welcome-banner')?.remove();
   const div = document.createElement('div');
   div.className = 'msg-row user';
   div.innerHTML = `<div class="msg-bubble">${escapeHtml(text)}</div>`;
@@ -365,7 +387,7 @@ function appendThinkingMessage() {
   const div = document.createElement('div');
   div.id = id;
   div.className = 'msg-row assistant';
-  div.innerHTML = `<div class="msg-bubble">⚡ <em>Running Guardrail → Supervisor → Specialist Agents + FastMCP...</em></div>`;
+  div.innerHTML = `<div class="msg-bubble"><span aria-hidden="true">●</span> Processing your request…</div>`;
   feed.appendChild(div);
   feed.scrollTop = feed.scrollHeight;
   return id;
@@ -531,6 +553,7 @@ async function refreshSnapshot() {
     `;
   } catch (e) {
     console.error(e);
+    document.getElementById('snapshot-content').textContent = 'Workspace state could not be loaded. Use refresh to try again.';
   }
 }
 
@@ -591,6 +614,7 @@ async function loadApprovals() {
       .join('');
   } catch (e) {
     console.error(e);
+    document.getElementById('approvals-list').textContent = 'Approvals could not be loaded. Check permissions or refresh.';
   }
 }
 

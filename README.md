@@ -16,6 +16,30 @@
 
 ---
 
+## Try the Grok-compatible workspace
+
+**Start with the interactive offline architecture walkthrough:** [Download and open the self-contained demo](docs/grok-showcase/index.html). It illustrates policy grounding, expense approval, and a blocked privacy request using fictional data and scripted responses. No API account or inference call is needed.
+
+- [Grok quickstart and offline integration tests](docs/grok-quickstart.md): opt-in Grok 4.7 Responses API, explicit paid-provider controls and existing free-tier routes.
+- **Verification:** 20 credential-free backend tests passed; two tests requiring a live model were excluded. The HTTP contract, actual API and agent workflow use mocked model responses. Live model quality is not yet verified.
+- Redesigned real app UI: a calmer navigation rail, responsive concierge workspace, model readiness and cost indicators, and a dedicated execution inspector. Verified in Chromium on desktop and a 390px mobile viewport using the real app with an offline mocked provider; no live model calls.
+
+![Redesigned AskCorp workspace with Grok selected](docs/screenshots/08-grok-workspace-redesign.jpg)
+
+<details>
+<summary>See the redesigned sign-in, offline expense approval, mobile layout and interactive walkthrough</summary>
+
+![New sign-in](docs/screenshots/07-grok-auth-redesign.jpg)
+![Offline synthetic expense approval; model response is simulated](docs/screenshots/09-grok-approval-offline.jpg)
+![Mobile workspace](docs/screenshots/10-grok-mobile-redesign.jpg)
+![Standalone offline simulation](docs/screenshots/11-grok-interactive-showcase.jpg)
+
+[UI verification notes](docs/grok-ui-verification.md)
+
+</details>
+
+---
+
 ## 📋 Table of Contents
 
 - [What is AskCorp?](#-what-is-askcorp)
@@ -72,6 +96,8 @@ flowchart TD
 
 ## 📸 Screenshots Showcase
 
+
+> Older screenshots below show the previous app design unless explicitly labelled as the redesigned build.
 ### 1. Enterprise SSO & RBAC Persona Sign-In
 Real **Google OAuth 2.0 / OIDC** support paired with an instant **Enterprise SSO IdP Simulator** issuing HS256 JWT tokens across `EMPLOYEE`, `MANAGER`, and `ADMIN` personas.
 
