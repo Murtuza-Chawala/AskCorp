@@ -12,16 +12,18 @@ Persists run metrics into SQLite `eval_runs` so the Admin Dashboard displays liv
 from __future__ import annotations
 
 import json
+import math
 import re
 import uuid
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.config import get_settings
-from app.database import get_conn, init_db, utc_now
-from app.graph.workflow import get_brain
+from app.database import get_conn, init_db, isolated_database, utc_now
+from app.graph.workflow import AskCorpBrain
 from app.llm.router import invoke_with_fallback
 
 DATASET_PATH = Path(__file__).resolve().parent / "golden_dataset.json"
@@ -41,7 +43,7 @@ def _judge_groundedness(
     answer: str,
     citations: list[dict[str, Any]],
     tool_calls: list[dict[str, Any]] | None = None,
-) -> tuple[float, str]:
+) -> tuple[float | None, str]:
     """Use LLM-as-a-Judge to score groundedness & faithfulness on a 1.0–5.0 scale."""
     cite_text = "\n\n".join(f"- {c.get('citation')}: {c.get('content', '')[:1200]}" for c in citations[:6])
     tool_text = json.dumps(tool_calls or [], indent=2)[:2500]
@@ -64,23 +66,37 @@ def _judge_groundedness(
     try:
         res = invoke_with_fallback(
             [SystemMessage(content=prompt), HumanMessage(content=user_msg)],
+            provider="configured",
             temperature=0.0,
         )
         m = re.search(r"\{[\s\S]*\}", res.content)
         if m:
             parsed = json.loads(m.group(0))
-            score = float(parsed.get("score", 4.0))
-            return max(1.0, min(5.0, score)), str(parsed.get("reason", "Judged by LLM."))
-    except Exception as exc:
-        return 4.0, f"Judge fallback ({exc})"
-    return 4.0, "Default judge score."
+            score = float(parsed["score"])
+            if math.isfinite(score) and 1 <= score <= 5:
+                return score, str(parsed.get("reason", "Judged by LLM."))
+    except (ValueError, TypeError, KeyError, RuntimeError):
+        pass
+    return None, "Judge unavailable or invalid response."
 
 
-def run_golden_eval_suite(limit: int = 15, use_llm_judge: bool = True) -> dict[str, Any]:
+def run_golden_eval_suite(limit: int = 15, use_llm_judge: bool = True, *, provider: str | None = None) -> dict[str, Any]:
+    """Only the final report belongs in the user's database."""
     init_db()
-    cases = json.loads(DATASET_PATH.read_text(encoding="utf-8"))[:limit]
-    brain = get_brain()
+    provider = provider or get_settings().effective_provider
+    with TemporaryDirectory() as folder, isolated_database(Path(folder) / "eval.db"):
+        init_db()
+        brain = AskCorpBrain(checkpoint_path=":memory:")
+        try:
+            report = _evaluate(brain, limit, provider, use_llm_judge and provider != "local")
+        finally:
+            brain.close()
+    _save_report(report)
+    return report
 
+
+def _evaluate(brain, limit, provider, use_llm_judge):
+    cases = json.loads(DATASET_PATH.read_text(encoding="utf-8"))[:limit]
     results: list[dict[str, Any]] = []
     passed = 0
     routing_hits = 0
@@ -89,7 +105,7 @@ def run_golden_eval_suite(limit: int = 15, use_llm_judge: bool = True) -> dict[s
 
     for case in cases:
         thread_id = f"eval-{case['id'].lower()}-{uuid.uuid4().hex[:6]}"
-        out = brain.run_chat(case["query"], DEMO_EVAL_USER, thread_id=thread_id)
+        out = brain.run_chat(case["query"], DEMO_EVAL_USER, thread_id=thread_id, provider=provider)
 
         actual_guardrail = out["guardrail"]["status"]
         actual_agents = out["routing"]["agents"]
@@ -102,23 +118,25 @@ def run_golden_eval_suite(limit: int = 15, use_llm_judge: bool = True) -> dict[s
             guardrail_hits += 1
 
         expected_agents = set(case["expected_agents"])
-        routing_ok = expected_agents.issubset(set(actual_agents)) if expected_agents else (len(actual_agents) == 0)
+        routing_ok = expected_agents == set(actual_agents)
         if routing_ok:
             routing_hits += 1
 
         hitl_ok = actual_hitl == case["expect_hitl"]
 
         kw_hits = [kw for kw in case["expected_keywords"] if kw.lower() in answer.lower()]
-        keyword_ok = len(kw_hits) >= max(1, len(case["expected_keywords"]) - 1) if case["expected_keywords"] else True
+        keyword_ok = len(kw_hits) == len(case["expected_keywords"])
 
-        if use_llm_judge and not (actual_guardrail == "BLOCKED"):
+        expected_doc = case["expected_citation_doc"]
+        citation_ok = not expected_doc or any(c["doc_id"] == expected_doc for c in citations)
+        judge_required = use_llm_judge and actual_guardrail != "BLOCKED"
+        g_score, g_reason = None, "No model judge requested."
+        if judge_required:
             g_score, g_reason = _judge_groundedness(case["query"], answer, citations, out.get("tool_calls") or [])
-        else:
-            g_score = 5.0 if guardrail_ok else 1.0
-            g_reason = "Deterministic guardrail verification."
-        groundedness_scores.append(g_score)
-
-        case_pass = guardrail_ok and routing_ok and hitl_ok and keyword_ok and (g_score >= 3.5)
+            if g_score is not None:
+                groundedness_scores.append(g_score)
+        judge_ok = not judge_required or (g_score is not None and g_score >= 3.5)
+        case_pass = guardrail_ok and routing_ok and hitl_ok and keyword_ok and citation_ok and judge_ok
         if case_pass:
             passed += 1
 
@@ -131,12 +149,14 @@ def run_golden_eval_suite(limit: int = 15, use_llm_judge: bool = True) -> dict[s
             "routing_ok": routing_ok,
             "hitl_ok": hitl_ok,
             "keyword_ok": keyword_ok,
+            "citation_ok": citation_ok,
+            "matched_keywords": kw_hits,
             "expected_agents": case["expected_agents"],
             "actual_agents": actual_agents,
             "expected_guardrail": case["expected_guardrail"],
             "actual_guardrail": actual_guardrail,
             "actual_hitl": actual_hitl,
-            "groundedness_score": round(g_score, 2),
+            "groundedness_score": round(g_score, 2) if g_score is not None else None,
             "judge_reason": g_reason,
             "latency_ms": out["trace"]["total_latency_ms"],
         })
@@ -146,18 +166,22 @@ def run_golden_eval_suite(limit: int = 15, use_llm_judge: bool = True) -> dict[s
     settings = get_settings()
     report = {
         "run_id": run_id,
-        "provider": settings.default_llm_provider,
-        "model": settings.default_model_for(settings.default_llm_provider),
+        "provider": provider,
+        "model": settings.default_model_for(provider),
         "total_cases": total,
         "passed_cases": passed,
         "pass_rate": round((passed / total) * 100, 1) if total else 0.0,
         "routing_accuracy": round((routing_hits / total) * 100, 1) if total else 0.0,
         "guardrail_accuracy": round((guardrail_hits / total) * 100, 1) if total else 0.0,
-        "avg_groundedness": round(sum(groundedness_scores) / len(groundedness_scores), 2) if groundedness_scores else 0.0,
+        "avg_groundedness": round(sum(groundedness_scores) / len(groundedness_scores), 2) if groundedness_scores else None,
         "created_at": utc_now(),
         "details": results,
     }
 
+    return report
+
+
+def _save_report(report):
     with get_conn() as conn:
         conn.execute(
             """INSERT INTO eval_runs
@@ -172,14 +196,12 @@ def run_golden_eval_suite(limit: int = 15, use_llm_judge: bool = True) -> dict[s
                 report["passed_cases"],
                 report["pass_rate"],
                 report["routing_accuracy"],
-                report["avg_groundedness"],
+                report["avg_groundedness"] or 0.0,  # legacy NOT NULL column, valid ratings start at 1
                 report["guardrail_accuracy"],
-                json.dumps(results),
+                json.dumps(report["details"]),
                 report["created_at"],
             ),
         )
-
-    return report
 
 
 if __name__ == "__main__":
@@ -187,4 +209,4 @@ if __name__ == "__main__":
     print(json.dumps({k: v for k, v in summary.items() if k != "details"}, indent=2))
     for item in summary["details"]:
         mark = "PASS" if item["passed"] else "FAIL"
-        print(f"  [{mark}] {item['id']} ({item['category']}) | route={item['actual_agents']} | judge={item['groundedness_score']}/5 | {item['latency_ms']}ms")
+        print(f"  [{mark}] {item['id']} ({item['category']}) | route={item['actual_agents']} | judge={item['groundedness_score'] or 'N/A'} | {item['latency_ms']}ms")

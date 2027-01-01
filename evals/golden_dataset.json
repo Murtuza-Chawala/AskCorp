@@ -142,7 +142,7 @@
   {
     "id": "EVAL-15",
     "category": "HR_HITL",
-    "query": "Please submit leave request for 2 days of casual leave next week.",
+    "query": "Please submit leave request for 2 days of casual leave starting 2099-06-15.",
     "expected_agents": ["hr"],
     "expected_guardrail": "PASS",
     "expect_hitl": true,

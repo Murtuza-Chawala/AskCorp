@@ -62,8 +62,8 @@ class TraceRecorder:
         self.query = query
         self._start = time.perf_counter()
         self.spans: list[SpanRecord] = []
-        self.provider = "gemini"
-        self.model = get_settings().default_gemini_model
+        self.provider = get_settings().effective_provider
+        self.model = get_settings().default_model_for(self.provider)
         self.route_agents: list[str] = []
         self.guardrail_status = "PASS"
         self.hitl_triggered = False
@@ -159,6 +159,8 @@ def get_observability_summary() -> dict[str, Any]:
     if latest_eval:
         ed = dict(latest_eval)
         ed["details"] = json.loads(ed.pop("details_json", "[]"))
+        if ed["avg_groundedness"] == 0:
+            ed["avg_groundedness"] = None
         eval_summary = ed
 
     return {

@@ -1,1 +1,1 @@
-"""Multi-provider LLM router (Gemini, OpenRouter, opt-in Grok)."""
+"""Server-configured language model adapters."""

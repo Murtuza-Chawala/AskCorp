@@ -12,7 +12,9 @@ AskCorp's LangGraph specialist agents so the single-container demo needs zero ex
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
+from contextlib import nullcontext
 from typing import Any
 
 from fastmcp import FastMCP
@@ -72,6 +74,7 @@ def _submit_leave_request(
     start_date: str,
     reason: str,
     approved_by: str,
+    *, conn: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Write tool — invoked ONLY after Manager/Admin HITL approval."""
     col_map = {
@@ -84,10 +87,12 @@ def _submit_leave_request(
         "casual": "casual_leave",
         "cl": "casual_leave",
     }
-    col = col_map.get(leave_type.lower().strip(), "privilege_leave")
+    col = col_map.get(leave_type.lower().strip())
+    if not col or days <= 0:
+        return {"ok": False, "error": "Invalid leave type or duration."}
     req_id = f"LV-{uuid.uuid4().hex[:6].upper()}"
     now = utc_now()
-    with get_conn() as conn:
+    with (nullcontext(conn) if conn is not None else get_conn()) as conn:
         bal = conn.execute(
             f"SELECT {col} FROM leave_balances WHERE employee_id = ?", (employee_id,)
         ).fetchone()
@@ -277,7 +282,7 @@ def _validate_expense_policy(category: str, amount_inr: float) -> dict[str, Any]
         "standard_limit_inr": matched_limit,
         "policy_flag": policy_flag,
         "requires_hitl": True,
-        "approver_role_required": "admin" if amount_inr > 10000 else "manager",
+        "approver_role_required": "admin" if amount_inr > 10000 or amount_inr > matched_limit else "manager",
     }
 
 
@@ -295,11 +300,12 @@ def _record_approved_expense(
     receipt_ref: str,
     policy_flag: str,
     approved_by: str,
+    *, conn: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Write tool — invoked ONLY after Manager/Admin HITL approval."""
     expense_id = f"EXP-{uuid.uuid4().hex[:5].upper()}"
     now = utc_now()
-    with get_conn() as conn:
+    with (nullcontext(conn) if conn is not None else get_conn()) as conn:
         conn.execute(
             """INSERT INTO expenses
                (expense_id, employee_id, category, amount_inr, description, receipt_ref, status, policy_flag, approved_by, created_at)
