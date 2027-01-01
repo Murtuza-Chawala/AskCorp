@@ -19,36 +19,29 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "askcorp-local-dev-jwt-secret-key-2026"
     session_expire_hours: int = 12
 
-    # LLM Providers (Gemini/OpenRouter free tier, opt-in paid Grok)
-    default_llm_provider: str = "gemini"
-    default_gemini_model: str = "gemini-flash-lite-latest"
-    gemini_fallback_models: str = "gemini-3.5-flash,gemini-3-flash-preview"
-    gemini_api_key: str = ""
+    # A trusted server configuration owns model selection and credentials.
+    default_llm_provider: str = "local"
+    llm_model: str = ""
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    llm_factory: str = ""
+    llm_fallback_models: str = ""
 
-    openrouter_api_key: str = ""
-    default_openrouter_model: str = "meta-llama/llama-3.3-70b-instruct:free"
-
-    # Explicit opt-in: Grok API requests may be billed. Never fall back to Grok.
-    grok_enabled: bool = False
-    xai_api_key: str = ""
-    default_grok_model: str = "grok-4.7"
+    @property
+    def configured_models(self) -> list[str]:
+        if not self.llm_model.strip() or not (self.llm_base_url.strip() or self.llm_factory.strip()):
+            return []
+        names = [self.llm_model, *self.llm_fallback_models.split(",")]
+        return list(dict.fromkeys(m.strip() for m in names if m.strip()))
 
     @property
     def effective_provider(self) -> str:
-        provider = self.default_llm_provider.strip().lower()
-        if provider == "gemini" and not self.gemini_api_key.strip():
-            return "local"
-        if provider == "openrouter" and not self.openrouter_api_key.strip():
-            return "local"
-        return provider
+        if self.default_llm_provider.strip().lower() == "configured" and self.configured_models:
+            return "configured"
+        return "local"
 
     def default_model_for(self, provider: str) -> str:
-        return {
-            "local": "extractive",
-            "gemini": self.default_gemini_model,
-            "openrouter": self.default_openrouter_model,
-            "grok": self.default_grok_model,
-        }.get(provider.strip().lower(), self.default_gemini_model)
+        return self.llm_model.strip() if provider == "configured" else "extractive"
 
     # Langfuse Observability (optional free cloud tier)
     langfuse_public_key: str = ""
@@ -89,10 +82,6 @@ class Settings(BaseSettings):
     def faiss_path(self) -> Path:
         p = Path(self.faiss_index_dir)
         return p if p.is_absolute() else self.base_dir / p
-
-    @property
-    def gemini_fallbacks(self) -> list[str]:
-        return [m.strip() for m in self.gemini_fallback_models.split(",") if m.strip()]
 
     @property
     def langfuse_enabled(self) -> bool:

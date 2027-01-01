@@ -10,16 +10,18 @@ from app.rag import engine
 @pytest.fixture(autouse=True)
 def workspace(tmp_path, monkeypatch):
     for key in (
-        "GEMINI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "XAI_API_KEY",
+        "LLM_MODEL",
+        "LLM_FACTORY",
+        "LLM_API_KEY",
+        "LLM_BASE_URL",
+        "LLM_FALLBACK_MODELS",
         "LANGFUSE_PUBLIC_KEY",
         "LANGFUSE_SECRET_KEY",
         "GOOGLE_CLIENT_ID",
         "GOOGLE_CLIENT_SECRET",
     ):
         monkeypatch.setenv(key, "")
-    monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "local")
     monkeypatch.setenv("APP_DB_PATH", str(tmp_path / "test.db"))
     monkeypatch.setenv("CHECKPOINT_DB_PATH", str(tmp_path / "checkpoints.db"))
     monkeypatch.setattr(workflow, "_brain_singleton", None)

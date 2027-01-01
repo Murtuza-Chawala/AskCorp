@@ -1,496 +1,412 @@
-/* AskCorp Interactive SPA Controller */
-
-const state = {
-  user: null,
-  personas: [],
-  googleSsoEnabled: false,
-  models: [],
-  selectedProvider: 'gemini',
-  selectedModel: 'gemini-flash-lite-latest',
-  busy: false,
-  providerReady: false,
+const byId = (id) => document.getElementById(id);
+const state = { user: null, busy: false, models: [], snapshot: null, epoch: 0 };
+const icons = {
+  help: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 2.8q-1 .3-1 2M12 17h.01',
+  down: 'm6 9 6 6 6-6',
+  right: 'm9 6 6 6-6 6',
+  arrow: 'M4 12h16m-7-7 7 7-7 7',
+  out: 'M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5',
+  plus: 'M12 4v16M4 12h16',
+  close: 'm6 6 12 12M6 18 18 6',
+  calendar: 'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM8 3v4m8-4v4M3 10h18M8 15h3',
+  layers: 'M2 7 12 2l10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5',
+  receipt: 'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21ZM9 8h6m-6 4h4',
+  wifi: 'M2 8q10-9 20 0M5.5 12q6.5-6 13 0M9 16q3-3 6 0M12 19h.01',
+  more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
+  refresh: 'M20 6v5h-5M4 18v-5h5M20 11a8 8 0 0 0-15-3m-1 5a8 8 0 0 0 15 3',
+  ticket: 'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4ZM15 6v2m0 3v2m0 3v2',
+  book: 'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
+  lock: 'M5 10h14v11H5ZM8 10V7a4 4 0 0 1 8 0v3m-4 4v3',
+  meal: 'M5 3v6q0 3 3 3t3-3V3M8 3v18M18 21V3q-4 3-4 10h4',
 };
-
-// -------------------- Utilities --------------------
-
-function showToast(msg) {
-  const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.classList.remove('hidden');
-  clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => el.classList.add('hidden'), 3600);
+function icon(name) {
+  return `<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="${icons[name]}" stroke-width="${name === 'more' ? 3.5 : 1.7}"/></svg>`;
 }
-
-function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+document.querySelectorAll('[data-icon]').forEach((el) => (el.outerHTML = icon(el.dataset.icon)));
+const escapeHtml = (value) =>
+  String(value ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  );
+const titleCase = (value) =>
+  value
+    .toLowerCase()
+    .replaceAll('_', ' ')
+    .replace(/^./, (c) => c.toUpperCase());
+function renderMarkdown(text) {
+  return escapeHtml(text)
+    .split('\n')
+    .map((line) => {
+      const body = line
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/`([^`]+)`/g, '<code>$1</code>');
+      if (body.startsWith('### ')) return `<h3>${body.slice(4)}</h3>`;
+      if (body.startsWith('&gt; ')) return `<small>${body.slice(5)}</small>`;
+      return body ? `<p>${body.replace(/^- /, '• ')}</p>` : '';
+    })
+    .join('');
 }
-
-function renderMarkdown(md) {
-  if (!md) return '';
-  let html = escapeHtml(md);
-  // Blockquotes
-  html = html.replace(/^&gt;\s*(.+)$/gm, '<blockquote>$1</blockquote>');
-  // Headings
-  html = html.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
-  // Bold
-  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  // Inline code
-  html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-  // Horizontal rule
-  html = html.replace(/^---$/gm, '<hr style="border-color: var(--border); margin: 10px 0;"/>');
-  // Bullets
-  html = html.replace(/^(?:-|\*)\s+(.+)$/gm, '<li>$1</li>');
-  html = html.replace(/(<li>.*<\/li>\n?)+/g, (m) => `<ul>${m}</ul>`);
-  // Paragraphs
-  html = html.replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br/>');
-  return `<p>${html}</p>`;
+let toastTimer;
+function showToast(message) {
+  byId('toast').textContent = message;
+  byId('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (byId('toast').hidden = true), 3200);
 }
-
 async function apiFetch(url, options = {}) {
-  const resp = await fetch(url, {
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
-  if (!resp.ok) {
-    let detail = `HTTP ${resp.status}`;
-    try {
-      const data = await resp.json();
-      detail = data.detail || detail;
-    } catch (_) {}
-    throw new Error(detail);
-  }
-  return resp.json();
+  const response = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const data = await response.json();
+  if (!response.ok)
+    throw new Error(typeof data.detail === 'string' ? data.detail : 'Please check the form and try again.');
+  return data;
 }
-
-// -------------------- Auth & Bootstrap --------------------
-
 async function initApp() {
   try {
     const cfg = await apiFetch('/api/auth/config');
-    state.personas = cfg.personas || [];
-    state.googleSsoEnabled = !!cfg.google_sso_enabled;
-    renderAuthScreen();
-  } catch (e) {
-    console.error(e);
-  }
-
-  // Check if user already has a valid JWT cookie session
-  try {
-    const me = await apiFetch('/api/auth/me');
-    if (me && me.user) {
-      enterApp(me.user);
+    byId('google-sso-btn').hidden = !cfg.google_sso_enabled;
+    const list = byId('persona-list');
+    list.replaceChildren();
+    for (const p of cfg.personas) {
+      const button = document.createElement('button');
+      button.className = 'persona-card';
+      button.innerHTML = `<span class="avatar">${escapeHtml(p.avatar_initials)}</span><span>${escapeHtml(p.full_name)}<small>${escapeHtml(titleCase(p.role))} · ${escapeHtml(p.department)}</small></span>${icon('arrow')}`;
+      button.onclick = () => demoLogin(p.email);
+      list.append(button);
+      byId('quick-persona-select').add(new Option(p.full_name + ' · ' + titleCase(p.role), p.email));
     }
-  } catch (_) {
-    // Stay on SSO login screen
+    const response = await fetch('/api/auth/me');
+    if (response.ok) await enterApp((await response.json()).user);
+  } catch (err) {
+    showToast(err.message);
   }
 }
-
-function renderAuthScreen() {
-  const note = document.getElementById('google-sso-note');
-  document.getElementById('google-sso-btn').disabled = !state.googleSsoEnabled;
-  if (state.googleSsoEnabled) {
-    note.textContent = '✅ Google OAuth 2.0 / OIDC is configured and ready.';
-  } else {
-    note.textContent = 'Google SSO is not configured. Choose a demo persona below.';
-  }
-
-  const perms = {
-    employee: 'Chat · Hybrid RAG · IT Tickets · Submit Expenses/Leaves',
-    manager: 'All Employee + Approve/Reject HITL · Run Evals',
-    admin: 'Full RBAC · KB Ingestion · Observability · Audit Logs',
-  };
-
-  const container = document.getElementById('persona-list');
-  container.innerHTML = state.personas
-    .map(
-      (p) => `
-      <button class="persona-card" onclick="demoLogin('${p.email}')">
-        <div class="persona-top">
-          <div class="avatar">${escapeHtml(p.avatar_initials)}</div>
-          <span class="role-tag role-${p.role}">${p.role}</span>
-        </div>
-        <div class="persona-name">${escapeHtml(p.full_name)}</div>
-        <div class="persona-dept">${escapeHtml(p.department)} · ${escapeHtml(p.employee_id)}</div>
-        <div class="persona-perm">${perms[p.role] || ''}</div>
-      </button>`
-    )
-    .join('');
-}
-
-function loginWithGoogle() {
-  if (!state.googleSsoEnabled) {
-    showToast('Add GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in .env for Google OAuth2 — or pick a Demo SSO Persona below!');
-    return;
-  }
-  window.location.href = '/api/auth/google/login';
-}
-
 async function demoLogin(email) {
+  if (state.busy) return;
   try {
-    const data = await apiFetch('/api/auth/sso/demo-login', {
+    const result = await apiFetch('/api/auth/sso/demo-login', {
       method: 'POST',
       body: JSON.stringify({ email }),
     });
-    await enterApp(data.user);
-    showToast(`Signed in via SSO as ${data.user.full_name} (${data.user.role.toUpperCase()})`);
-  } catch (e) {
-    showToast('Login failed: ' + e.message);
+    await enterApp(result.user);
+  } catch (err) {
+    if (state.user) byId('quick-persona-select').value = state.user.email;
+    showToast(err.message);
   }
 }
-
-async function quickSwitchPersona(email) {
-  if (!email || state.busy) return;
-  await demoLogin(email);
-}
-
 async function logout() {
   if (state.busy) return;
-  await apiFetch('/api/auth/logout', { method: 'POST' });
-  state.user = null;
-  startNewThread();
-  switchTab("chat");
-  document.getElementById('app-shell').classList.add('hidden');
-  document.getElementById('auth-screen').classList.remove('hidden');
-}
-
-async function enterApp(user) {
-  const changingUser = state.user && state.user.email !== user.email;
-  state.user = user;
-  if (changingUser) startNewThread();
-  state.providerReady = false;
-  syncComposer('Loading workspace…');
-  const employee = user.role === 'employee';
-  document.querySelector('[data-tab="admin"]').classList.toggle('hidden', employee);
-  if (employee) {
-    if (document.getElementById('tab-admin').classList.contains('active')) switchTab('chat');
-    for (const id of ['kpi-grid', 'traces-table-wrap', 'audit-table-wrap', 'eval-summary-box', 'eval-meta']) {
-      document.getElementById(id).replaceChildren();
-    }
-  }
-  if (!employee && document.getElementById('tab-admin').classList.contains('active')) loadObservability();
-  document.getElementById('auth-screen').classList.add('hidden');
-  document.getElementById('app-shell').classList.remove('hidden');
-
-  document.getElementById('user-pill').innerHTML = `
-    <span>${escapeHtml(user.full_name)}</span>
-    <span class="role-tag role-${user.role}">${user.role}</span>
-  `;
-
-  // Populate quick persona switcher
-  const sel = document.getElementById('quick-persona-select');
-  sel.innerHTML = state.personas
-    .map(
-      (p) => `<option value="${p.email}" ${p.email === user.email ? 'selected' : ''}>Switch SSO: ${p.full_name} (${p.role})</option>`
-    )
-    .join('');
-
-  await Promise.all([loadModels(), refreshSnapshot(), loadApprovals()]);
-}
-
-async function loadModels() {
   try {
-    const data = await apiFetch('/api/models');
-    state.models = data.models || [];
-    const sel = document.getElementById('model-select');
-    sel.innerHTML = state.models
-      .map((m) => {
-        const disabled = (m.provider === 'gemini' && !data.gemini_configured)
-          || (m.provider === 'openrouter' && !data.openrouter_configured)
-          || (m.provider === 'grok' && !data.grok_configured);
-        const hint = ' (not configured)';
-        return `<option value="${escapeHtml(m.provider)}::${escapeHtml(m.model)}" ${m.provider === data.default_provider && m.model === data.default_model && !disabled ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${escapeHtml(m.label)}${disabled ? hint : ''}</option>`;
-      })
-      .join('');
-    if (sel.selectedIndex < 0 || sel.options[sel.selectedIndex]?.disabled) {
-      sel.selectedIndex = Array.from(sel.options).findIndex(o => !o.disabled);
-    }
-    sel.onchange = () => {
-      const [prov, mod] = sel.value.split('::');
-      state.selectedProvider = prov;
-      state.selectedModel = mod;
-      state.providerReady = Boolean(prov && mod && !sel.options[sel.selectedIndex]?.disabled);
-      syncComposer();
-    };
-    sel.onchange();
-  } catch (e) {
-    console.error(e);
-    state.providerReady = false;
-    syncComposer('Model availability could not be loaded. Check the server and reload.');
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+    location.reload();
+  } catch (err) {
+    showToast(err.message);
   }
 }
-
-function syncComposer(message) {
-  const enabled = state.providerReady && !state.busy;
-  document.getElementById('send-btn').disabled = !enabled;
-  document.getElementById('new-thread-btn').disabled = state.busy;
-  document.getElementById('model-select').disabled = state.busy;
-  document.getElementById('quick-persona-select').disabled = state.busy;
-  document.querySelectorAll('.preset-chip').forEach(b => b.disabled = !enabled);
-  document.getElementById('composer-status').textContent = message || (state.busy ? 'Working through your request…' : !state.providerReady ? 'No model configured. Set a provider key in your server environment.' : state.selectedProvider === 'local' ? 'Local mode · Policy excerpts and database tools · No model calls' : state.selectedProvider === 'grok' ? 'Grok selected · API costs may apply · estimated usage appears in traces.' : 'Model configured · trace, citations and tool calls appear after execution.');
-}
-
-// -------------------- Navigation --------------------
-
-function switchTab(tabId) {
-  document.querySelectorAll('.nav-tab').forEach((b) => { const active = b.dataset.tab === tabId; b.classList.toggle('active', active); b.setAttribute('aria-current', active ? 'page' : 'false'); });
-  document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabId}`));
-
-  if (tabId === 'approvals') loadApprovals();
-  if (tabId === 'admin') loadObservability();
-  if (tabId === 'kb') loadKBDocs();
-  if (tabId === 'learn') loadMCPTools();
-}
-
-// -------------------- Graph Visualizer --------------------
-
-function resetGraphUI() {
-  document.querySelectorAll('.g-node').forEach((n) => {
-    n.classList.remove('active', 'done', 'blocked', 'paused');
+async function enterApp(user) {
+  const epoch = ++state.epoch;
+  state.user = user;
+  state.snapshot = null;
+  state.records = [];
+  state.models = [];
+  startNewThread();
+  for (const id of [
+    'record-list',
+    'recent',
+    'balance',
+    'service-note',
+    'approvals-list',
+    'kpi-grid',
+    'eval-summary-box',
+    'traces-table-wrap',
+    'audit-table-wrap',
+    'kb-results',
+  ])
+    byId(id).replaceChildren();
+  byId('quick-persona-select').value = user.email;
+  byId('user-pill').textContent = user.full_name;
+  byId('initials').textContent = user.avatar_initials || user.full_name[0];
+  byId('first-name').textContent = user.full_name.split(' ')[0] + '.';
+  byId('today').textContent = new Date().toLocaleDateString('en-GB', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
   });
-  ['guardrail', 'supervisor', 'hr_agent', 'it_agent', 'finance_agent', 'hitl_approval', 'synthesizer'].forEach((id) => {
-    const el = document.getElementById(`ms-${id}`);
-    if (el) el.textContent = '—';
-  });
+  byId('auth-screen').hidden = true;
+  byId('app-shell').hidden = false;
+  const employee = user.role === 'employee';
+  document.querySelector('[data-tab="admin"]').hidden = employee;
+  byId('upload-open').hidden = employee;
+  if (!byId('tab-admin').hidden) switchTab(employee ? 'chat' : 'admin');
+  syncComposer();
+  await Promise.all([refreshSnapshot(), loadApprovals(), loadModels(epoch)]);
 }
-
-function setNodeVisual(nodeName, cls, msText) {
-  const el = document.querySelector(`.g-node[data-node="${nodeName}"]`);
-  if (!el) return;
-  el.classList.remove('active', 'done', 'blocked', 'paused');
-  if (cls) el.classList.add(cls);
-  const msEl = document.getElementById(`ms-${nodeName}`);
-  if (msEl && msText !== undefined) msEl.textContent = msText;
+async function loadModels(epoch) {
+  const data = await apiFetch('/api/models');
+  if (state.epoch !== epoch) return;
+  const select = byId('model-select');
+  state.models = data.models;
+  select.replaceChildren(...state.models.map((model, i) => new Option(model.label, i)));
+  select.selectedIndex = state.models.findIndex(
+    (m) => m.provider === data.default_provider && m.model === data.default_model,
+  );
+  select.onchange = () => {
+    const selected = state.models[select.selectedIndex];
+    state.selectedProvider = selected.provider;
+    state.selectedModel = selected.model;
+    byId('model-label').textContent = selected.label;
+    byId('model-note').hidden = selected.provider === 'local';
+  };
+  select.onchange();
+  syncComposer();
 }
-
-function applyTraceToGraph(result) {
-  resetGraphUI();
-  const spans = (result.trace && result.trace.spans) || [];
-  spans.forEach((sp) => {
-    let cls = 'done';
-    if (sp.status === 'BLOCKED') cls = 'blocked';
-    if (sp.status === 'HITL_PROPOSED') cls = 'done';
-    setNodeVisual(sp.node, cls, `${sp.latency_ms}ms`);
-  });
-  if (result.status === 'AWAITING_APPROVAL') {
-    setNodeVisual('hitl_approval', 'paused', 'PAUSED');
+function syncComposer() {
+  const disabled = state.busy || !state.models.length;
+  document
+    .querySelectorAll('#chat-form button,.shortcuts button,.overview button,#model-select,#new-thread-btn')
+    .forEach((el) => (el.disabled = disabled));
+  byId('signout').disabled = byId('quick-persona-select').disabled = state.busy;
+  byId('chat-input').disabled = disabled;
+}
+function switchTab(name) {
+  document
+    .querySelectorAll('[data-tab]')
+    .forEach((el) => el.setAttribute('aria-current', el.dataset.tab === name ? 'page' : 'false'));
+  document.querySelectorAll('.page').forEach((page) => (page.hidden = page.id !== 'tab-' + name));
+  if (name === 'approvals') loadApprovals();
+  if (name === 'kb') loadKBDocs();
+  if (name === 'admin') loadObservability();
+  if (name === 'learn') loadMCPTools();
+  if (name === 'chat' && state.snapshot) refreshSnapshot();
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll('[data-tab]').forEach((btn) => (btn.onclick = () => switchTab(btn.dataset.tab)));
+document.querySelectorAll('.close').forEach((btn) => (btn.onclick = () => btn.closest('dialog').close()));
+document.querySelectorAll('[data-prompt]').forEach(
+  (btn) =>
+    (btn.onclick = () => {
+      btn.closest('dialog')?.close();
+      sendPreset(btn.dataset.prompt);
+    }),
+);
+byId('quick-persona-select').onchange = (e) => demoLogin(e.target.value);
+byId('chat-input').onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    byId('chat-form').requestSubmit();
   }
-}
-
-// -------------------- Chat & SSE Streaming --------------------
-
+};
 function startNewThread() {
   if (state.busy) return;
-  document.getElementById('chat-input').value = '';
-  document.getElementById('thread-chip').textContent = 'New Thread';
-  resetGraphUI();
-  document.getElementById('chat-feed').innerHTML = `
-    <div class="welcome-banner">
-      <div class="welcome-mark" aria-hidden="true">A✳</div><span class="eyebrow">New conversation</span><h2>What can I help you with?</h2><p>Ask a question across HR, IT or Finance. Follow the execution trace and review policy citations, tool calls and approvals as they arrive.</p>
-    </div>`;
+  byId('chat-input').value = '';
+  byId('chat-feed').replaceChildren();
+  byId('tab-chat').classList.remove('chatting');
 }
-
 function sendPreset(text) {
-  document.getElementById('chat-input').value = text;
-  handleChatSubmit(new Event('submit'));
+  byId('chat-input').value = text;
+  byId('chat-form').requestSubmit();
 }
-
-async function handleChatSubmit(e) {
-  e.preventDefault();
-  if (state.busy || !state.providerReady) return;
-  const input = document.getElementById('chat-input');
-  const msg = input.value.trim();
-  if (!msg) return;
-  input.value = '';
-
-  appendUserMessage(msg);
-  const thinkingId = appendThinkingMessage();
+const stages = {
+  guardrail: 'Privacy check',
+  supervisor: 'Routing',
+  hr_agent: 'HR',
+  it_agent: 'IT support',
+  finance_agent: 'Finance',
+  general_agent: 'General',
+  hitl_approval: 'Review',
+  synthesizer: 'Answer',
+};
+async function streamAnswer(message, progress) {
+  const resp = await fetch('/api/chat/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message, provider: state.selectedProvider, model: state.selectedModel }),
+  });
+  if (!resp.ok) throw new Error('Unable to send your question. Check the selected mode or sign in again.');
+  const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '',
+    result;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    const frames = buffer.split('\n\n');
+    buffer = frames.pop();
+    for (const frame of frames) {
+      const [event, line] = frame.split('\n');
+      if (!line?.startsWith('data: ')) continue;
+      const payload = JSON.parse(line.slice(6));
+      if (event === 'event: error') throw new Error(payload.detail);
+      if (event === 'event: result') result = payload;
+      if (event === 'event: span')
+        progress.textContent = (stages[payload.node] || payload.node) + ' complete…';
+    }
+  }
+  if (!result) throw new Error('The connection closed early. Check recent activity before retrying.');
+  return result;
+}
+function sourceArticle(doc) {
+  return `<article><h3>${escapeHtml(doc.section)}</h3><small>${escapeHtml(doc.title)}</small>${renderMarkdown(doc.content.split('\n').slice(1).join('\n'))}<small>Vector rank ${Number(doc.dense_rank)} · BM25 rank ${Number(doc.bm25_rank)} · Fusion score ${Number(doc.score)}</small></article>`;
+}
+function requestSummary(request) {
+  if (request.action_type === 'HR_LEAVE_SUBMIT') {
+    return `${request.days} ${request.days === 1 ? 'day' : 'days'} of ${request.leave_type.toLowerCase()} leave from ${request.start_date}`;
+  }
+  if (request.action_type === 'FINANCE_EXPENSE_SUBMIT') {
+    return `${request.category} · ${inr.format(request.amount_inr)} · Standard limit ${inr.format(request.standard_limit_inr)}`;
+  }
+  return request.summary;
+}
+function displayAnswer(result) {
+  const { trace, hitl_interrupt: request, citations, tool_calls: tools } = result;
+  const review = request
+    ? `<div class="hitl-card"><h3>Waiting for ${request.approver_role_required === 'admin' ? 'admin' : 'manager'} review</h3><p>${escapeHtml(requestSummary(request))}</p><button class="link" onclick="switchTab('approvals')">View in approvals ${icon('arrow')}</button></div>`
+    : '';
+  const sources = citations.length
+    ? `<details class="sources"><summary>Sources · ${citations.length} retrieved sections</summary>${citations.map(sourceArticle).join('')}</details>`
+    : '';
+  const spans = trace.spans
+    .map(
+      (s) =>
+        `<div class="between"><span>${escapeHtml(stages[s.node] || s.node)}</span><small>${escapeHtml(s.status)} · ${Number(s.latency_ms)} ms</small></div>`,
+    )
+    .join('');
+  return `<div class="msg-body">${renderMarkdown(result.answer)}</div>${review}${sources}<details><summary>Execution details · ${trace.total_latency_ms} ms</summary><p>${escapeHtml(trace.model)} · ${trace.prompt_tokens + trace.completion_tokens} tokens</p>${spans}<p>${escapeHtml(result.routing.reasoning)}</p><pre>${escapeHtml(JSON.stringify(tools, null, 2))}</pre></details>`;
+}
+byId('chat-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const message = byId('chat-input').value.trim();
+  if (state.busy || !message) return;
   state.busy = true;
   syncComposer();
-
-  resetGraphUI();
-  setNodeVisual('guardrail', 'active', '...');
-
+  byId('chat-input').value = '';
+  byId('tab-chat').classList.add('chatting');
+  const turn = document.createElement('article');
+  turn.className = 'turn';
+  turn.innerHTML = `<div class="question">${escapeHtml(message)}</div><div class="response"><img src="/static/mark.svg" alt="AskCorp"><div>Checking your request…</div></div>`;
+  byId('chat-feed').append(turn);
+  turn.scrollIntoView({ block: 'nearest' });
+  const answer = turn.querySelector('.response div');
   try {
-    const resp = await fetch('/api/chat/stream', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: msg,
-        provider: state.selectedProvider,
-        model: state.selectedModel,
-      }),
-    });
-
-    if (!resp.ok) {
-      const error = await resp.json().catch(() => ({}));
-      throw new Error(typeof error.detail === 'string' ? error.detail : 'Check your message and try again.');
-    }
-
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let finalResult = null;
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const frames = buffer.split('\n\n');
-      buffer = frames.pop() || '';
-
-      for (const frame of frames) {
-        let evType = 'message';
-        let dataLine = '';
-        for (const line of frame.split('\n')) {
-          if (line.startsWith('event:')) evType = line.slice(6).trim();
-          if (line.startsWith('data:')) dataLine += line.slice(5).trim();
-        }
-        if (!dataLine) continue;
-        const payload = JSON.parse(dataLine);
-
-        if (evType === 'stage') {
-          setNodeVisual(payload.node, 'active', '...');
-        } else if (evType === 'span') {
-          const cls = payload.status === 'BLOCKED' ? 'blocked' : 'done';
-          setNodeVisual(payload.node, cls, `${payload.latency_ms}ms`);
-        } else if (evType === 'result') {
-          finalResult = payload;
-        } else if (evType === 'error') {
-          throw new Error(payload.detail || 'Agent execution error');
-        }
-      }
-    }
-
-    removeElement(thinkingId);
-    if (!finalResult) throw new Error('The request ended without a response. Please try again.');
-    if (finalResult) {
-      document.getElementById('thread-chip').textContent = finalResult.thread_id;
-      applyTraceToGraph(finalResult);
-      appendAssistantResult(finalResult);
-      await Promise.all([refreshSnapshot(), loadApprovals()]);
-    }
+    const result = await streamAnswer(message, answer);
+    answer.innerHTML = displayAnswer(result);
+    await Promise.all([refreshSnapshot(), loadApprovals()]);
   } catch (err) {
-    removeElement(thinkingId);
-    appendErrorMessage(err.message);
+    answer.textContent = err.message;
   } finally {
     state.busy = false;
     syncComposer();
+    if (!byId('tab-chat').hidden) turn.scrollIntoView({ block: 'nearest' });
+  }
+};
+function recordRows(items) {
+  return (
+    items
+      .map(
+        (
+          r,
+        ) => `<div class="record"><span class="tile ${r.icon}">${icon(r.icon)}</span><div><strong>${escapeHtml(r.title)}</strong>
+ <small>${escapeHtml(r.id)} · ${escapeHtml(r.subtitle)}</small></div><span class="outcome">${escapeHtml(r.status)}</span></div>`,
+      )
+      .join('') || '<p>No recent activity.</p>'
+  );
+}
+async function refreshSnapshot() {
+  const epoch = state.epoch;
+  try {
+    const snap = await apiFetch('/api/workspace/snapshot');
+    if (epoch !== state.epoch) return;
+    state.snapshot = snap;
+    state.records = [
+      ...snap.it_tickets.map((t) => ({
+        icon: 'ticket',
+        title: t.summary,
+        id: t.ticket_id,
+        subtitle: 'IT support',
+        status: titleCase(t.status),
+        created: t.created_at,
+      })),
+      ...snap.expenses.map((x) => ({
+        icon: x.category === 'Client Meals' ? 'meal' : 'receipt',
+        title: x.description?.startsWith('Submit my ₹') ? x.category : x.description,
+        id: x.expense_id,
+        subtitle: inr.format(x.amount_inr),
+        status: titleCase(x.status),
+        created: x.created_at,
+      })),
+      ...snap.leave_requests.map((l) => ({
+        icon: 'calendar',
+        title: l.leave_type + ' leave',
+        id: l.request_id,
+        subtitle: l.days + (l.days === 1 ? ' day' : ' days'),
+        status: titleCase(l.status),
+        created: l.created_at,
+      })),
+    ].sort((a, b) => b.created.localeCompare(a.created));
+    byId('recent').innerHTML = recordRows(state.records.slice(0, 3));
+    state.leaveTypes = ['Privilege', 'Casual', 'Sick', 'Paternity'].map((name) => [
+      name,
+      snap.leave_balance[name.toLowerCase() + '_leave'],
+    ]);
+    byId('balance').innerHTML = state.leaveTypes
+      .map(
+        ([name, days]) =>
+          `<div><span>${name}</span><strong>${days ?? '—'} <small>days</small></strong></div>`,
+      )
+      .join('');
+    const issues = snap.it_services.filter((s) => s.status !== 'OPERATIONAL');
+    byId('service-note').innerHTML = issues.length
+      ? `<span class="dot"></span>${escapeHtml(issues[0].name.split(' (')[0])} · ${escapeHtml(titleCase(issues[0].status))}`
+      : '<span class="dot good"></span>All services operational';
+  } catch (err) {
+    showToast(err.message);
   }
 }
-
-function appendUserMessage(text) {
-  const feed = document.getElementById('chat-feed');
-  feed.querySelector('.welcome-banner')?.remove();
-  const div = document.createElement('div');
-  div.className = 'msg-row user';
-  div.innerHTML = `<div class="msg-bubble">${escapeHtml(text)}</div>`;
-  feed.appendChild(div);
-  feed.scrollTop = feed.scrollHeight;
+function showRecords() {
+  byId('records-title').textContent = 'Recent activity';
+  byId('record-list').innerHTML = recordRows(state.records || []);
+  byId('records').showModal();
 }
-
-function appendThinkingMessage() {
-  const id = 'thinking-' + Date.now();
-  const feed = document.getElementById('chat-feed');
-  const div = document.createElement('div');
-  div.id = id;
-  div.className = 'msg-row assistant';
-  div.innerHTML = `<div class="msg-bubble"><span aria-hidden="true">●</span> Processing your request…</div>`;
-  feed.appendChild(div);
-  feed.scrollTop = feed.scrollHeight;
-  return id;
+function showServices() {
+  if (!state.snapshot) return;
+  byId('records-title').textContent = 'Service status';
+  byId('record-list').innerHTML = state.snapshot.it_services
+    .map(
+      (s) =>
+        `<article><h3>${escapeHtml(s.name)}</h3><small>${escapeHtml(titleCase(s.status))} · ${s.latency_ms} ms</small><p>${escapeHtml(s.incident_note)}</p></article>`,
+    )
+    .join('');
+  byId('records').showModal();
 }
-
-function removeElement(id) {
-  const el = document.getElementById(id);
-  if (el) el.remove();
+function openLeave() {
+  if (!state.snapshot) return;
+  byId('actions').close();
+  const kind = byId('leave-kind');
+  kind.replaceChildren(
+    ...state.leaveTypes.map(
+      ([name, days]) => new Option(name + ' · ' + (days ?? 0) + ' days available', name),
+    ),
+  );
+  const now = new Date();
+  byId('leave-date').min = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  kind.onchange = () => {
+    byId('leave-days').max = state.leaveTypes[kind.selectedIndex][1] || 0;
+    byId('leave-days').value = 1;
+  };
+  kind.onchange();
+  byId('leave').showModal();
 }
-
-function appendErrorMessage(err) {
-  const feed = document.getElementById('chat-feed');
-  const div = document.createElement('div');
-  div.className = 'msg-row assistant';
-  div.innerHTML = `<div class="msg-bubble" style="border-color: var(--danger);">❌ <strong>Error:</strong> ${escapeHtml(err)}</div>`;
-  feed.appendChild(div);
-  feed.scrollTop = feed.scrollHeight;
-}
-
-function appendAssistantResult(res) {
-  const feed = document.getElementById('chat-feed');
-  const gStatus = res.guardrail?.status || 'PASS';
-  const gClass = gStatus === 'BLOCKED' ? 'b-blocked' : gStatus === 'PII_REDACTED' ? 'b-pii' : 'b-pass';
-  const agents = (res.routing?.agents || []).map((a) => `<span class="meta-badge b-agent">${a.toUpperCase()} AGENT</span>`).join('');
-  const trace = res.trace || {};
-  const tokens = (trace.prompt_tokens || 0) + (trace.completion_tokens || 0);
-  const usage = trace.provider === 'local' ? 'Local · No model call'
-    : `${tokens} tok · ${escapeHtml(trace.model || '')} · $${Number(trace.estimated_cost_usd || 0).toFixed(4)} est.`;
-
-  const citesHtml = (res.citations || []).length
-    ? `<details class="sources"><summary>View ${res.citations.length} retrieved policy sections</summary>
-        ${res.citations.map(c => `<article>
-          <span>${escapeHtml(c.department)} · ${escapeHtml(c.source_file)}</span>
-          <h4>${escapeHtml(c.section)}</h4>
-          <div>${renderMarkdown(c.content.split('\n').slice(1).join('\n'))}</div>
-          <small>Vector rank ${Number(c.dense_rank)} · BM25 rank ${Number(c.bm25_rank)} · Fusion score ${Number(c.score)}</small>
-        </article>`).join('')}</details>`
-    : '';
-
-  const toolsHtml = (res.tool_calls || []).length
-    ? `<details class="tools-details"><summary>🔧 ${res.tool_calls.length} FastMCP Tool Call(s) Executed</summary><pre>${escapeHtml(JSON.stringify(res.tool_calls, null, 2))}</pre></details>`
-    : '';
-
-  let hitlHtml = '';
-  if (res.status === 'AWAITING_APPROVAL' && res.hitl_interrupt) {
-    const h = res.hitl_interrupt;
-    hitlHtml = `
-      <div class="hitl-card">
-        <div class="hitl-title">
-          <span>Waiting for review</span>
-          <span class="mono-chip">${escapeHtml(h.hitl_id || '')}</span>
-        </div>
-        <div style="font-size: 13px; color: #e2e8f0;">${escapeHtml(h.summary || h.title || '')}</div>
-        <div class="hitl-grid">
-          <div class="hitl-kv"><span>Action Type</span><strong>${escapeHtml(h.action_type)}</strong></div>
-          <div class="hitl-kv"><span>Policy Check</span><strong>${escapeHtml(h.policy_flag || 'PENDING')}</strong></div>
-          ${h.amount_inr ? `<div class="hitl-kv"><span>Amount (INR)</span><strong>₹${Number(h.amount_inr).toLocaleString()}</strong></div>` : ''}
-          ${h.days ? `<div class="hitl-kv"><span>Leave Days</span><strong>${h.days} Day(s) (${escapeHtml(h.leave_type)})</strong></div>` : ''}
-          <div class="hitl-kv"><span>Approver Role Required</span><strong>${escapeHtml((h.approver_role_required || 'manager').toUpperCase())}</strong></div>
-        </div>
-        <div class="hitl-actions">
-          <button class="btn-mini" onclick="switchTab('approvals')">View in approvals →</button>
-          <div class="hitl-note">Switch to a different ${h.approver_role_required === 'admin' ? 'admin' : 'manager or admin'} persona to review this request.</div>
-        </div>
-      </div>`;
-  }
-
-  const div = document.createElement('div');
-  div.className = 'msg-row assistant';
-  div.innerHTML = `
-    <div class="msg-bubble">
-      <div class="msg-meta">
-        <span class="meta-badge ${gClass}">🛡️ ${gStatus}</span>
-        ${agents}
-        <span class="meta-badge b-stat">${trace.total_latency_ms || 0}ms · ${usage}</span>
-      </div>
-      <div class="msg-body">${renderMarkdown(res.answer)}</div>
-      ${citesHtml}
-      ${toolsHtml}
-      ${hitlHtml}
-    </div>`;
-  feed.appendChild(div);
-  feed.scrollTop = feed.scrollHeight;
-}
-
+byId('leave-form').onsubmit = (event) => {
+  event.preventDefault();
+  byId('leave').close();
+  sendPreset(
+    `Submit ${byId('leave-days').value} days of ${byId('leave-kind').value} leave starting ${byId('leave-date').value}.`,
+  );
+};
 async function decideHITL(button, decision) {
+  const epoch = state.epoch;
   const panel = button.closest('.panel-card');
   const buttons = panel.querySelectorAll('button');
-  buttons.forEach(b => b.disabled = true);
+  buttons.forEach((b) => (b.disabled = true));
   try {
     const res = await apiFetch('/api/hitl/decide', {
       method: 'POST',
@@ -500,106 +416,51 @@ async function decideHITL(button, decision) {
         decision,
       }),
     });
+    if (epoch !== state.epoch) return;
     const record = res.hitl_result.db_result;
     showToast(record ? `Approved · ${record.expense_id || record.request_id}` : 'Request rejected');
     await Promise.all([refreshSnapshot(), loadApprovals()]);
   } catch (err) {
     showToast(err.message);
-    buttons.forEach(b => b.disabled = false);
+    buttons.forEach((b) => (b.disabled = false));
   }
 }
-
-// -------------------- Live Snapshot --------------------
-
-async function refreshSnapshot() {
-  try {
-    const snap = await apiFetch('/api/workspace/snapshot');
-    const lb = snap.leave_balance || {};
-    const svcs = snap.it_services || [];
-    const tickets = (snap.it_tickets || []).slice(0, 3);
-    const expenses = (snap.expenses || []).slice(0, 3);
-
-    document.getElementById('snapshot-content').innerHTML = `
-      <div class="snap-section">
-        <h4>HR Leave Balance (${escapeHtml(snap.employee_id)})</h4>
-        <div class="snap-grid">
-          <div class="snap-stat"><span>Privilege</span><strong>${lb.privilege_leave ?? '-'} d</strong></div>
-          <div class="snap-stat"><span>Sick</span><strong>${lb.sick_leave ?? '-'} d</strong></div>
-          <div class="snap-stat"><span>Paternity</span><strong>${lb.paternity_leave ?? '-'} d</strong></div>
-          <div class="snap-stat"><span>Casual</span><strong>${lb.casual_leave ?? '-'} d</strong></div>
-        </div>
-      </div>
-      <div class="snap-section">
-        <h4>Live IT Services</h4>
-        ${svcs
-          .map(
-            (s) => `<div class="svc-row"><span>${escapeHtml(s.name.split('(')[0].trim())}</span><span class="${
-              s.status === 'OPERATIONAL' ? 'svc-ok' : 'svc-deg'
-            }">${s.status}</span></div>`
-          )
-          .join('')}
-      </div>
-      <div class="snap-section">
-        <h4>Recent IT Tickets (${snap.it_tickets.length})</h4>
-        ${tickets
-          .map((t) => `<div class="svc-row"><code>${t.ticket_id}</code><span>${t.priority} · ${t.status}</span></div>`)
-          .join('')}
-      </div>
-      <div class="snap-section">
-        <h4>Approved Expenses (${snap.expenses.length})</h4>
-        ${expenses
-          .map((x) => `<div class="svc-row"><code>${x.expense_id}</code><span>₹${Number(x.amount_inr).toLocaleString()}</span></div>`)
-          .join('')}
-      </div>
-    `;
-  } catch (e) {
-    console.error(e);
-    document.getElementById('snapshot-content').textContent = 'Workspace state could not be loaded. Use refresh to try again.';
-  }
-}
-
-// -------------------- Approvals Inbox --------------------
-
 async function loadApprovals() {
   try {
+    const epoch = state.epoch;
     const data = await apiFetch('/api/hitl/pending');
+    if (epoch !== state.epoch) return;
     const items = data.items || [];
     const pendingCount = items.filter((i) => i.status === 'PENDING').length;
 
     const badge = document.getElementById('pending-badge');
     badge.textContent = pendingCount;
-    badge.classList.toggle('hidden', pendingCount === 0);
+    badge.hidden = pendingCount === 0;
 
-    const banner = document.getElementById('rbac-banner');
-    if (!data.can_approve) {
-      banner.classList.remove('hidden');
-      banner.innerHTML = `🔐 You are currently signed in as <strong>${escapeHtml(
-        data.user_role.toUpperCase()
-      )}</strong>. Switch SSO persona to <strong>Priya Deshmukh (Manager)</strong> or <strong>Arjun Mehta (Admin)</strong> in the top bar to approve or reject pending LangGraph checkpoints.`;
-    } else {
-      banner.classList.add('hidden');
-    }
-
-    const wrap = document.getElementById('approvals-list');
+    byId('rbac-banner').textContent = data.can_approve
+      ? 'Review requests from your team. A colleague must review your own requests.'
+      : 'Track your leave requests and expense claims. Switch to a manager or admin profile to review them.';
+    const wrap = byId('approvals-list');
     if (!items.length) {
-      wrap.innerHTML = `<div class="panel-card">No HITL requests yet. Try asking AskCorp: <em>"Submit my ₹4,500 client dinner expense for manager approval."</em></div>`;
+      wrap.innerHTML =
+        '<p class="panel-card">No requests yet. New claims and leave requests will appear here.</p>';
       return;
     }
-
     wrap.innerHTML = items
       .map((item) => {
         const isPending = item.status === 'PENDING';
-        const statusCls = item.status === 'APPROVED' ? 'b-pass' : item.status === 'REJECTED' ? 'b-blocked' : 'b-pii';
+        const statusCls =
+          item.status === 'APPROVED' ? 'b-pass' : item.status === 'REJECTED' ? 'b-blocked' : 'b-pii';
         return `
         <div class="panel-card">
           <div class="panel-header">
             <div>
-              <strong>${escapeHtml(item.action_type)}</strong> · <code>${escapeHtml(item.hitl_id)}</code>
-              <div class="app-sub">Requested by ${escapeHtml(item.requested_by_name)} (${escapeHtml(item.employee_id)}) · Thread: <code>${escapeHtml(item.thread_id)}</code></div>
+              <strong>${escapeHtml(item.requested_by_name)}</strong>
+              <small>${escapeHtml(item.employee_id)} · ${escapeHtml(item.payload.approver_role_required === 'admin' ? 'Admin review' : 'Manager review')}</small>
             </div>
-            <span class="meta-badge ${statusCls}">${item.status}</span>
+            <span class="meta-badge ${statusCls}">${escapeHtml(titleCase(item.status))}</span>
           </div>
-          <p style="font-size: 13.5px; margin-bottom: 12px;">${escapeHtml(item.summary)}</p>
+          <p>${escapeHtml(requestSummary(item.payload))}</p>
           ${
             isPending
               ? item.can_decide
@@ -608,8 +469,8 @@ async function loadApprovals() {
                     <button class="btn-approve" data-thread="${escapeHtml(item.thread_id)}" onclick="decideHITL(this, 'approve')">Approve</button>
                     <button class="btn-reject" data-thread="${escapeHtml(item.thread_id)}" onclick="decideHITL(this, 'reject')">Reject</button>
                   </div>`
-                : `<div class="hitl-note">Waiting for another ${item.payload.approver_role_required === 'admin' ? 'admin' : 'manager or admin'} to review.</div>`
-              : `<div class="app-sub">Decided by <strong>${escapeHtml(item.decided_by || '-')}</strong> at ${escapeHtml(item.decided_at || '-')}</div>
+                : `<div class="hitl-note">Awaiting review by ${item.payload.approver_role_required === 'admin' ? 'an admin' : 'a manager or admin'}.</div>`
+              : `<div class="app-sub">Decided by <strong>${escapeHtml(item.decided_by || '-')}</strong> at ${escapeHtml(new Date(item.decided_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }))}</div>
                  <p>${escapeHtml(item.decision_comment)}</p>`
           }
         </div>`;
@@ -617,233 +478,146 @@ async function loadApprovals() {
       .join('');
   } catch (e) {
     console.error(e);
-    document.getElementById('approvals-list').textContent = 'Approvals could not be loaded. Check permissions or refresh.';
+    document.getElementById('approvals-list').textContent =
+      'Approvals could not be loaded. Check permissions or refresh.';
   }
 }
-
-// -------------------- Admin, Observability & Evals --------------------
-
+function table(headers, rows) {
+  if (!rows.length) return '<p>No records yet.</p>';
+  return `<table><thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((v) => `<td>${escapeHtml(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
 async function loadObservability() {
-  if (state.user?.role === "employee") return;
+  const epoch = state.epoch;
+  if (state.user.role === 'employee') return;
   try {
     const [obs, audit] = await Promise.all([
       apiFetch('/api/admin/observability'),
       apiFetch('/api/admin/audit-logs'),
     ]);
-
-    if (!state.user || state.user.role === 'employee') return;
-    const lf = document.getElementById('langfuse-pill');
-    lf.textContent = obs.langfuse_cloud_enabled ? '🟢 Langfuse Cloud Synced' : '🟡 Local Trace Explorer (Plug Langfuse keys in .env)';
-
-    const k = obs.kpis || {};
-    document.getElementById('kpi-grid').innerHTML = `
-      <div class="kpi-card"><div class="kpi-label">Total Traces</div><div class="kpi-val">${k.total_traces}</div><div class="kpi-sub">LangGraph Runs</div></div>
-      <div class="kpi-card"><div class="kpi-label">Avg Latency</div><div class="kpi-val">${k.avg_latency_ms}ms</div><div class="kpi-sub">End-to-End</div></div>
-      <div class="kpi-card"><div class="kpi-label">Total Tokens</div><div class="kpi-val">${Number(k.total_tokens).toLocaleString()}</div><div class="kpi-sub">Prompt + Completion</div></div>
-      <div class="kpi-card"><div class="kpi-label">Blocked Attacks</div><div class="kpi-val">${k.blocked_injections}</div><div class="kpi-sub">Prompt Injections</div></div>
-      <div class="kpi-card"><div class="kpi-label">PII Redactions</div><div class="kpi-val">${k.pii_redactions}</div><div class="kpi-sub">Privacy Shield</div></div>
-      <div class="kpi-card"><div class="kpi-label">HITL Pauses</div><div class="kpi-val">${k.hitl_pauses}</div><div class="kpi-sub">${k.pending_approvals} pending</div></div>
-      <div class="kpi-card"><div class="kpi-label">Est. API Cost</div><div class="kpi-val">$${Number(k.estimated_cost_usd || 0).toFixed(4)}</div><div class="kpi-sub">Estimated · Not invoice</div></div>
-    `;
-
-    // Eval Scorecard
+    if (epoch !== state.epoch) return;
+    const k = obs.kpis;
+    byId('kpi-grid').innerHTML = [
+      ['Requests', k.total_traces],
+      ['Avg. latency', k.avg_latency_ms + ' ms'],
+      ['Tokens', k.total_tokens],
+      ['Blocked', k.blocked_injections],
+      ['Masked', k.pii_redactions],
+      ['Pending', k.pending_approvals],
+    ]
+      .map(([label, val]) => `<div><small>${label}</small><strong>${escapeHtml(val)}</strong></div>`)
+      .join('');
     const ev = obs.latest_eval;
-    const evalMeta = document.getElementById('eval-meta');
-    const evalBox = document.getElementById('eval-summary-box');
-    if (ev) {
-      evalMeta.textContent = `${ev.run_id} · ${ev.model} · ${ev.created_at}`;
-      evalBox.innerHTML = `
-        <div class="kpi-grid" style="margin-bottom: 14px;">
-          <div class="kpi-card"><div class="kpi-label">Overall Pass Rate</div><div class="kpi-val" style="color:#6ee7b7">${ev.pass_rate}%</div><div class="kpi-sub">${ev.passed_cases}/${ev.total_cases} cases</div></div>
-          <div class="kpi-card"><div class="kpi-label">Routing Accuracy</div><div class="kpi-val">${ev.routing_accuracy}%</div><div class="kpi-sub">Supervisor Planner</div></div>
-          <div class="kpi-card"><div class="kpi-label">Guardrail Accuracy</div><div class="kpi-val">${ev.guardrail_accuracy}%</div><div class="kpi-sub">Injection &amp; PII</div></div>
-          <div class="kpi-card"><div class="kpi-label">LLM-as-a-Judge</div><div class="kpi-val" style="color:#67e8f9">${ev.avg_groundedness ? ev.avg_groundedness + ' / 5' : 'N/A'}</div><div class="kpi-sub">Avg Groundedness</div></div>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>ID</th><th>Category</th><th>Result</th><th>Routed</th><th>Judge</th><th>Reason</th><th>Latency</th></tr></thead>
-            <tbody>
-              ${(ev.details || [])
-                .map(
-                  (d) => `<tr>
-                    <td><code>${d.id}</code></td>
-                    <td>${escapeHtml(d.category)}</td>
-                    <td><span class="meta-badge ${d.passed ? 'b-pass' : 'b-blocked'}">${d.passed ? 'PASS' : 'FAIL'}</span></td>
-                    <td><code>${escapeHtml((d.actual_agents || []).join(', ') || 'blocked')}</code></td>
-                    <td><strong>${d.groundedness_score ? d.groundedness_score + '/5' : '—'}</strong></td>
-                    <td>${escapeHtml(d.judge_reason || '')}</td>
-                    <td>${d.latency_ms}ms</td>
-                  </tr>`
-                )
-                .join('')}
-            </tbody>
-          </table>
-        </div>`;
-    } else {
-      evalMeta.textContent = 'No eval run recorded yet';
-      evalBox.innerHTML = `<p style="font-size:13px; color: var(--text-muted);">Click <strong>Run 15 local checks</strong> (as Manager or Admin) to benchmark routing accuracy, guardrail defense, approval gates and policy retrieval.</p>`;
-    }
-
-    // Traces Table
-    const traces = obs.recent_traces || [];
-    document.getElementById('traces-table-wrap').innerHTML = traces.length
-      ? `<table>
-          <thead><tr><th>Trace</th><th>User</th><th>Query</th><th>Guardrail</th><th>Agents</th><th>Node Span Waterfall</th><th>Tokens</th><th>Total</th></tr></thead>
-          <tbody>
-            ${traces
-              .map(
-                (t) => `<tr>
-                  <td><code>${t.trace_id}</code><br/><span class="app-sub">${escapeHtml(t.model)}</span></td>
-                  <td>${escapeHtml(t.user_email.split('@')[0])}<br/><span class="role-tag role-${t.user_role}">${t.user_role}</span></td>
-                  <td style="max-width:220px;">${escapeHtml(t.query)}</td>
-                  <td><span class="meta-badge ${t.guardrail_status === 'BLOCKED' ? 'b-blocked' : t.guardrail_status === 'PII_REDACTED' ? 'b-pii' : 'b-pass'}">${t.guardrail_status}</span></td>
-                  <td><code>${escapeHtml(t.route_agents)}</code>${t.hitl_triggered ? '<br/><span class="meta-badge b-pii">HITL</span>' : ''}</td>
-                  <td><div class="span-bar-wrap">${(t.spans || []).map((s) => `<span class="span-pill">${s.node}: ${s.latency_ms}ms</span>`).join('')}</div></td>
-                  <td>${(t.prompt_tokens || 0) + (t.completion_tokens || 0)}</td>
-                  <td><strong>${t.total_latency_ms}ms</strong></td>
-                </tr>`
-              )
-              .join('')}
-          </tbody>
-        </table>`
-      : `<p style="font-size:13px; color: var(--text-muted);">Send a message in Concierge Chat to see live LangGraph traces appear here.</p>`;
-
-    // Audit Logs
-    const logs = audit.logs || [];
-    document.getElementById('audit-table-wrap').innerHTML = logs.length
-      ? `<table>
-          <thead><tr><th>Timestamp</th><th>Actor</th><th>Role</th><th>Action</th><th>Resource</th><th>Status</th></tr></thead>
-          <tbody>
-            ${logs
-              .slice(0, 20)
-              .map(
-                (l) => `<tr>
-                  <td><code>${escapeHtml(l.timestamp)}</code></td>
-                  <td>${escapeHtml(l.actor_email)}</td>
-                  <td><span class="role-tag role-${l.actor_role}">${escapeHtml(l.actor_role)}</span></td>
-                  <td><strong>${escapeHtml(l.action)}</strong></td>
-                  <td><code>${escapeHtml(l.resource)}</code></td>
-                  <td><span class="meta-badge ${l.status === 'DENIED' || l.status === 'BLOCKED' ? 'b-blocked' : 'b-pass'}">${escapeHtml(l.status)}</span></td>
-                </tr>`
-              )
-              .join('')}
-          </tbody>
-        </table>`
-      : `<p style="font-size:13px; color: var(--text-muted);">No audit logs yet.</p>`;
-  } catch (e) {
-    console.error(e);
+    byId('eval-summary-box').innerHTML = !ev
+      ? '<p>No checks run yet.</p>'
+      : `<details><summary>${ev.passed_cases}/${ev.total_cases} cases passed · ${ev.routing_accuracy}% routing accuracy · ${escapeHtml(ev.model)}</summary><div class="table-wrap">${table(
+          ['Case', 'Result', 'Teams', 'Judge', 'Notes'],
+          ev.details.map((d) => [
+            d.category,
+            d.passed ? 'Pass' : 'Fail',
+            d.actual_agents.join(', '),
+            d.groundedness_score ?? '—',
+            d.judge_reason,
+          ]),
+        )}</div></details>`;
+    byId('traces-table-wrap').innerHTML = table(
+      ['Trace', 'User', 'Query', 'Mode', 'Privacy', 'Execution', 'Tokens', 'Time'],
+      obs.recent_traces.map((t) => [
+        t.trace_id,
+        t.user_email,
+        t.query,
+        t.model,
+        t.guardrail_status,
+        t.spans.map((s) => (stages[s.node] || s.node) + ' ' + s.latency_ms + 'ms').join(' → '),
+        t.prompt_tokens + t.completion_tokens,
+        t.total_latency_ms + ' ms',
+      ]),
+    );
+    byId('audit-table-wrap').innerHTML = table(
+      ['Timestamp', 'Reviewer', 'Role', 'Action', 'Resource', 'Status'],
+      audit.logs.map((a) => [a.timestamp, a.actor_email, a.actor_role, a.action, a.resource, a.status]),
+    );
+  } catch (err) {
+    showToast(err.message);
   }
 }
-
 async function runGoldenEvals() {
-  const btn = document.getElementById('run-evals-btn');
+  const btn = byId('run-evals-btn');
   btn.disabled = true;
-  btn.textContent = '⏳ Running 15 Golden Evals...';
+  btn.textContent = 'Running checks…';
   try {
-    const report = await apiFetch('/api/evals/run?limit=15', { method: 'POST' });
-    showToast(`Evals Complete: ${report.pass_rate}% Pass Rate · Local checks`);
+    await apiFetch('/api/evals/run?limit=15', { method: 'POST' });
     await loadObservability();
   } catch (err) {
-    showToast('Eval Run Error: ' + err.message);
+    showToast(err.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = '🧪 Run 15 local checks';
+    btn.textContent = 'Run 15 local checks';
   }
 }
-
-// -------------------- Knowledge Base / Hybrid RAG Studio --------------------
-
 async function loadKBDocs() {
   try {
-    const data = await apiFetch('/api/kb/docs');
-    document.getElementById('rag-backend-pill').textContent = `Embedding: ${data.embedding_backend} · ${data.total_chunks} chunks`;
-    document.getElementById('kb-docs-list').innerHTML = (data.documents || [])
+    const { documents } = await apiFetch('/api/kb/docs');
+    byId('kb-docs-list').innerHTML = documents
       .map(
-        (d) => `<div class="doc-item">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <strong>${escapeHtml(d.title)}</strong>
-            <span class="meta-badge b-agent">${escapeHtml(d.department)}</span>
-          </div>
-          <div class="app-sub"><code>${escapeHtml(d.source_file)}</code> · ${d.sections.length} section chunks</div>
-        </div>`
+        (d) =>
+          `<details><summary>${escapeHtml(d.title)} · ${escapeHtml(d.department)}</summary>${d.sections.map((s) => `<button class="link" data-dept="${escapeHtml(d.department)}">${escapeHtml(s)}</button>`).join('')}</details>`,
       )
       .join('');
-  } catch (e) {
-    console.error(e);
+    byId('kb-docs-list')
+      .querySelectorAll('button')
+      .forEach(
+        (btn) =>
+          (btn.onclick = () => {
+            byId('kb-query').value = btn.textContent;
+            byId('kb-dept').value = btn.dataset.dept;
+            runKBSearch();
+          }),
+      );
+  } catch (err) {
+    showToast(err.message);
   }
 }
-
 async function runKBSearch() {
-  const q = document.getElementById('kb-query').value.trim();
-  const dept = document.getElementById('kb-dept').value;
-  if (!q) return;
+  const params = new URLSearchParams({ q: byId('kb-query').value.trim(), department: byId('kb-dept').value });
   try {
-    const url = `/api/kb/search?q=${encodeURIComponent(q)}&top_k=4${dept ? `&department=${encodeURIComponent(dept)}` : ''}`;
-    const data = await apiFetch(url);
-    document.getElementById('kb-results').innerHTML = (data.results || [])
-      .map(
-        (r) => `<div class="kb-chunk">
-          <div class="kb-chunk-head">
-            <span class="cite-chip">${escapeHtml(r.citation)}</span>
-            <div>
-              <span class="meta-badge b-agent">${escapeHtml(r.department)}</span>
-              <span class="meta-badge b-stat">RRF: ${r.score} | FAISS #${r.dense_rank} | BM25 #${r.bm25_rank}</span>
-            </div>
-          </div>
-          <p>${escapeHtml(r.content)}</p>
-        </div>`
-      )
-      .join('');
-  } catch (e) {
-    showToast('Search failed: ' + e.message);
+    const data = await apiFetch('/api/kb/search?' + params);
+    byId('kb-results').innerHTML =
+      data.results.map(sourceArticle).join('') || '<p>No sections found in this team.</p>';
+    byId('kb-query').scrollIntoView({ block: 'center' });
+  } catch (err) {
+    showToast(err.message);
   }
 }
-
-async function uploadKBDoc(e) {
-  e.preventDefault();
+async function uploadKBDoc(event) {
+  event.preventDefault();
   const payload = {
-    filename: document.getElementById('doc-filename').value.trim(),
-    title: document.getElementById('doc-title').value.trim(),
-    department: document.getElementById('doc-dept').value,
-    content: document.getElementById('doc-content').value.trim(),
+    filename: byId('doc-filename').value,
+    title: byId('doc-title').value,
+    department: byId('doc-dept').value,
+    content: byId('doc-content').value,
   };
   try {
-    const res = await apiFetch('/api/kb/upload', { method: 'POST', body: JSON.stringify(payload) });
-    document.getElementById('kb-upload-status').textContent = `✅ Indexed ${res.file} (${res.chunks} total chunks in FAISS + BM25)!`;
-    showToast(`Policy '${res.doc_id}' hot-indexed into Hybrid RAG!`);
-    e.target.reset();
+    await apiFetch('/api/kb/upload', { method: 'POST', body: JSON.stringify(payload) });
+    byId('upload').close();
+    event.target.reset();
     await loadKBDocs();
+    showToast('Policy saved');
   } catch (err) {
-    showToast('Upload Error: ' + err.message);
+    byId('upload').close();
+    showToast(err.message);
   }
 }
-
-// -------------------- Architecture / MCP Catalog --------------------
-
 async function loadMCPTools() {
   try {
-    const data = await apiFetch('/api/admin/mcp-tools');
-    document.getElementById('mcp-tools-wrap').innerHTML = `
-      <table>
-        <thead><tr><th>Tool Name</th><th>Domain</th><th>Access Boundary</th><th>Description</th></tr></thead>
-        <tbody>
-          ${(data.tools || [])
-            .map(
-              (t) => `<tr>
-                <td><code>${escapeHtml(t.name)}</code></td>
-                <td><span class="meta-badge b-agent">${escapeHtml(t.domain)}</span></td>
-                <td><span class="meta-badge ${t.access.includes('HITL') ? 'b-pii' : t.access.includes('WRITE') ? 'b-blocked' : 'b-pass'}">${escapeHtml(t.access)}</span></td>
-                <td>${escapeHtml(t.description)}</td>
-              </tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>`;
-  } catch (e) {
-    console.error(e);
+    const { tools } = await apiFetch('/api/admin/mcp-tools');
+    byId('mcp-tools-wrap').innerHTML = table(
+      ['Tool', 'Team', 'Access', 'Description'],
+      tools.map((t) => [t.name, t.domain, t.access, t.description]),
+    );
+  } catch (err) {
+    showToast(err.message);
   }
 }
-
 window.addEventListener('DOMContentLoaded', initApp);
 
 // The preview and the graph call the same server-side policy validator.
@@ -860,7 +634,9 @@ let previewTimer;
 function openExpense() {
   expenseForm.reset();
   document.getElementById('expense-note').textContent =
-    'Synthetic workspace · ' + (state.selectedProvider === 'local' ? 'No model call' : 'Sends a chat request to ' + state.selectedProvider);
+    state.selectedProvider === 'local'
+      ? 'Checked locally against the expense policy.'
+      : 'Submitting sends your claim to ' + state.selectedModel + '.';
   expenseDialog.showModal();
   updateExpense();
 }
@@ -882,7 +658,7 @@ function updateExpense() {
       const limit = policy.standard_limit_inr;
       const amount = policy.amount_inr;
       const admin = policy.approver_role_required === 'admin';
-      const ratio = Math.round(100 * amount / limit);
+      const ratio = Math.round((100 * amount) / limit);
       expensePreview.innerHTML = `
         <div class="expense-line"><strong>${inr.format(amount)}</strong><span>Standard limit ${inr.format(limit)}</span></div>
         <meter min="0" max="${limit}" value="${Math.min(amount, limit)}" aria-label="Amount relative to standard limit"></meter>
@@ -891,7 +667,8 @@ function updateExpense() {
         <p class="${admin ? 'review-admin' : 'review-manager'}">${admin ? 'Admin review required' : 'Manager approval required'}</p>
         <small>${amount > 10000 ? 'High-value claim · Itemized receipt required by policy.' : 'Preview only. No ledger entry until approval.'}</small>`;
       const ownReview = admin && state.user.role === 'admin';
-      if (ownReview) expensePreview.querySelector('small').textContent = 'Switch to an employee to request admin review.';
+      if (ownReview)
+        expensePreview.querySelector('small').textContent = 'Switch to an employee to request admin review.';
       expenseSend.disabled = ownReview;
     } catch (err) {
       if (version === previewVersion) expensePreview.textContent = err.message;
@@ -900,9 +677,11 @@ function updateExpense() {
 }
 
 expenseForm.addEventListener('input', updateExpense);
-expenseForm.addEventListener('submit', event => {
+expenseForm.addEventListener('submit', (event) => {
   event.preventDefault();
   if (expenseSend.disabled || state.busy) return;
   expenseDialog.close();
-  sendPreset(`Submit my ₹${expenseAmount.valueAsNumber.toFixed(2)} ${expenseCategory.value} expense for approval.`);
+  sendPreset(
+    `Submit my ₹${expenseAmount.valueAsNumber.toFixed(2)} ${expenseCategory.value} expense for approval.`,
+  );
 });

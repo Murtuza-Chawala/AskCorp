@@ -47,7 +47,7 @@ from app.config import get_settings
 from app.database import get_conn, log_audit, utc_now
 from app.graph import local, requests
 from app.graph.guardrails import GuardrailResult, evaluate_guardrails
-from app.llm.router import invoke_with_fallback
+from app.llm.router import invoke_with_fallback, validate_provider_selection
 from app.observability.telemetry import TraceRecorder, get_langfuse_callback
 from app.rag.engine import get_rag_engine
 from mcp_server.server import (
@@ -189,7 +189,7 @@ def guardrail_node(state: AskCorpState) -> AskCorpState:
             "route_queue": [],
             "completed_agents": [],
             "final_answer": (
-                "🛡️ **Request Blocked by AskCorp Safety Guardrail**\n\n"
+                "**Request Blocked by the Safety Guardrail**\n\n"
                 f"{res.reason}\n\n"
                 "AskCorp enforces strict prompt-injection defense and RBAC/HITL boundaries. "
                 "Please rephrase your request as a legitimate HR, IT, or Finance question."
@@ -236,8 +236,8 @@ def supervisor_node(state: AskCorpState) -> AskCorpState:
     p_tok = state.get("prompt_tokens", 0)
     c_tok = state.get("completion_tokens", 0)
     cost = state.get("estimated_cost_usd", 0.0)
-    actual_provider = state.get("provider", "gemini")
-    actual_model = state.get("model", get_settings().default_gemini_model)
+    actual_provider = state["provider"]
+    actual_model = state["model"]
 
     if actual_provider == "local":
         agents = local.routes(query)
@@ -550,7 +550,7 @@ def finance_agent_node(state: AskCorpState) -> AskCorpState:
         "You are the AskCorp Finance Specialist Agent. Answer strictly using the retrieved expense policy chunks and MCP tool results.\n"
         "Rules:\n"
         "- Cite policy rules inline using exact tags like `[expense_policy#Expense Categories & Per-Transaction Limits]`.\n"
-        "- If an expense submission is being proposed, present a clear Dry-Run Preview (Amount, Category, Policy Status, Approver Role) and explain that Human-in-the-Loop (HITL) manager approval is required before committing to the Finance ledger."
+        "- If an expense submission is being proposed, present a clear Dry-Run Preview (Amount, Category, Policy Status, Approver Role) and explain that approval by the role returned by the policy validator is required before recording the expense."
     )
     user_msg = (
         f"Employee Query: {query}\n\n"
@@ -768,14 +768,14 @@ def synthesizer_node(state: AskCorpState) -> AskCorpState:
     sections: list[str] = []
     if state.get("redacted_pii"):
         sections.append(
-            f"> 🛡️ **Privacy Guardrail Active**: Sensitive PII ({', '.join(state['redacted_pii'])}) was automatically redacted before reaching the LLM.\n"
+            f"> **Privacy Guardrail** · Sensitive information ({', '.join(state['redacted_pii'])}) was masked before processing.\n"
         )
 
     labels = {
-        "hr": "🧑‍💼 HR Specialist Agent",
-        "it": "💻 IT Service Desk Agent",
-        "finance": "💰 Finance Specialist Agent",
-        "general": "🤖 AskCorp Concierge",
+        "hr": "Leave and benefits",
+        "it": "IT support",
+        "finance": "Expenses",
+        "general": "AskCorp",
     }
 
     if len(outputs) == 1:
@@ -791,14 +791,14 @@ def synthesizer_node(state: AskCorpState) -> AskCorpState:
             db_res = hitl_result.get("db_result") or {}
             record_id = db_res.get("expense_id") or db_res.get("request_id") or hitl_result["hitl_id"]
             sections.append(
-                f"\n---\n✅ **HITL Approval Committed (`{record_id}`)**\n"
+                f"\n---\n**Approved (`{record_id}`)**\n"
                 f"- **Approved By**: `{hitl_result['decided_by']}`\n"
                 f"- **Status**: Committed to SQLite database via FastMCP write tool.\n"
                 + (f"- **Reviewer Note**: {hitl_result['comment']}\n" if hitl_result.get("comment") else "")
             )
         else:
             sections.append(
-                f"\n---\n❌ **HITL Request Rejected (`{hitl_result['hitl_id']}`)**\n"
+                f"\n---\n**Rejected (`{hitl_result['hitl_id']}`)**\n"
                 f"- **Reviewed By**: `{hitl_result['decided_by']}`\n"
                 f"- **Database Impact**: Zero writes performed (dry-run rolled back cleanly).\n"
                 + (f"- **Reason**: {hitl_result['comment']}\n" if hitl_result.get("comment") else "")
@@ -895,6 +895,7 @@ class AskCorpBrain:
         provider: str | None = None,
         model: str | None = None,
     ) -> dict[str, Any]:
+        validate_provider_selection(provider, model)
         tid = thread_id or f"thr-{uuid.uuid4().hex}"
         # Each graph invocation owns one durable checkpoint and at most one decision.
         with get_conn() as conn:

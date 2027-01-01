@@ -66,6 +66,7 @@ def _judge_groundedness(
     try:
         res = invoke_with_fallback(
             [SystemMessage(content=prompt), HumanMessage(content=user_msg)],
+            provider="configured",
             temperature=0.0,
         )
         m = re.search(r"\{[\s\S]*\}", res.content)

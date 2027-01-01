@@ -61,9 +61,9 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="AskCorp — Enterprise Multi-Agent AI Concierge",
+    title="AskCorp",
     version="1.0.0",
-    description="LangGraph Multi-Agent Concierge with Hybrid RAG, FastMCP, Native HITL, SSO/RBAC, Langfuse Observability, and LLM-as-a-Judge Evals.",
+    description="Search policies, check employee records and review leave and expense requests.",
     lifespan=lifespan,
 )
 
@@ -397,8 +397,11 @@ async def trigger_evals(
 ) -> dict[str, Any]:
     from evals.run_evals import run_golden_eval_suite
 
-    provider = "local" if mode == "local" else get_settings().effective_provider
-    report = await asyncio.to_thread(run_golden_eval_suite, limit=limit, provider=provider, use_llm_judge=mode == "configured")
+    if mode == "configured" and not get_settings().configured_models:
+        raise HTTPException(status_code=400, detail="Configure a model before requesting a model evaluation.")
+    report = await asyncio.to_thread(
+        run_golden_eval_suite, limit=limit, provider=mode, use_llm_judge=mode == "configured"
+    )
     log_audit(
         user["email"],
         user["role"],

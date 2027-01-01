@@ -184,3 +184,10 @@ def test_eval_endpoint_does_not_pollute_inbox(client):
     assert report["passed_cases"] == 15
     assert client.get("/api/hitl/pending").json() == before
     assert client.get("/api/admin/observability").json()["latest_eval"]["avg_groundedness"] is None
+
+
+def test_explicit_model_evaluation_requires_a_connection(client):
+    login(client, MANAGER)
+    response = client.post("/api/evals/run?mode=configured")
+    assert response.status_code == 400
+    assert client.get("/api/admin/observability").json()["latest_eval"] is None
