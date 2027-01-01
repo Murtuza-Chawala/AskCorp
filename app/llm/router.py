@@ -79,7 +79,15 @@ class LLMCallResult:
 def validate_provider_selection(provider: str | None = None, model: str | None = None) -> None:
     """Reject unavailable paid configurations before graph/tool execution."""
     settings = get_settings()
-    chosen = (provider or settings.default_llm_provider).strip().lower()
+    chosen = (provider or settings.effective_provider).strip().lower()
+    if chosen == "local":
+        if model and model != "extractive":
+            raise ValueError("Local mode supports only extractive answers.")
+        return
+    if chosen == "gemini" and not settings.gemini_api_key.strip():
+        raise ValueError("Gemini is not configured. Choose local mode.")
+    if chosen == "openrouter" and not settings.openrouter_api_key.strip():
+        raise ValueError("OpenRouter is not configured. Choose local mode.")
     if chosen == "grok":
         if not settings.grok_enabled or not settings.xai_api_key.strip():
             raise ValueError("Grok requires GROK_ENABLED=true and XAI_API_KEY; API requests may incur costs.")
@@ -96,7 +104,9 @@ def build_chat_model(
     timeout: int = 30,
 ) -> tuple[ChatOpenAI, str, str]:
     settings = get_settings()
-    chosen_provider = (provider or settings.default_llm_provider).lower().strip()
+    chosen_provider = (provider or settings.effective_provider).lower().strip()
+    if chosen_provider == "local":
+        raise ValueError("Local mode does not use a language model.")
 
     if chosen_provider == "openrouter" and settings.openrouter_api_key:
         chosen_model = model or settings.default_openrouter_model
@@ -147,7 +157,9 @@ def invoke_with_fallback(
 ) -> LLMCallResult:
     """Invoke LLM with automatic model fallback on transient 503/429/timeout failures."""
     settings = get_settings()
-    chosen_provider = (provider or settings.default_llm_provider).lower().strip()
+    chosen_provider = (provider or settings.effective_provider).lower().strip()
+    if chosen_provider == "local":
+        raise ValueError("Local mode does not use a language model.")
 
     candidates: list[tuple[str, str]] = []
     if chosen_provider == "grok":
@@ -216,12 +228,13 @@ def invoke_with_fallback(
 def list_provider_status() -> dict[str, Any]:
     settings = get_settings()
     return {
-        "default_provider": settings.default_llm_provider,
-        "default_model": settings.default_model_for(settings.default_llm_provider),
+        "default_provider": settings.effective_provider,
+        "default_model": settings.default_model_for(settings.effective_provider),
         "gemini_configured": bool(settings.gemini_api_key),
         "openrouter_configured": bool(settings.openrouter_api_key),
         "grok_configured": bool(settings.grok_enabled and settings.xai_api_key.strip()
                                 and settings.default_grok_model in GROK_MODELS),
-        "models": [*AVAILABLE_MODELS, {"provider": "grok", "model": settings.default_grok_model,
+        "models": [{"provider": "local", "model": "extractive",
+                    "label": "Local · Policy search + tools", "tier": "local"}, *AVAILABLE_MODELS, {"provider": "grok", "model": settings.default_grok_model,
                   "label": "Grok 4.7 (Paid · Opt-in)", "tier": "paid"}],
     }

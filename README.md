@@ -1,8 +1,8 @@
 <div align="center">
 
-# ⚡ AskCorp — Enterprise Multi-Agent AI Concierge
+# AskCorp
 
-**An enterprise AI concierge portfolio prototype designed around production patterns built with LangGraph, FastMCP, Hybrid RAG (FAISS + BM25 + RRF), Native Human-in-the-Loop (`interrupt()`), SSO/RBAC, Langfuse Observability, LLM-as-a-Judge Evals, and Docker.**
+**Ask about leave, check a VPN incident or submit a claim. Follow the agents, inspect policy evidence and review the database write before it happens.**
 
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -16,27 +16,43 @@
 
 ---
 
-## Try the Grok-compatible workspace
+## Run the real workspace without API keys
 
-**Start with the interactive offline architecture walkthrough:** [Download and open the self-contained demo](docs/grok-showcase/index.html). It illustrates policy grounding, expense approval, and a blocked privacy request using fictional data and scripted responses. No API account or inference call is needed.
+AskCorp is a portfolio project with fictional employees and policies. Local mode uses keyword routing, policy excerpts, FAISS, BM25 and SQLite tools inside the same LangGraph workflow as cloud mode. No model weights or hosted inference are needed after installing the Python dependencies.
 
-- [Grok quickstart and offline integration tests](docs/grok-quickstart.md): opt-in Grok 4.7 Responses API, explicit paid-provider controls and existing free-tier routes.
-- **Verification:** 20 credential-free backend tests passed; two tests requiring a live model were excluded. The HTTP contract, actual API and agent workflow use mocked model responses. Live model quality is not yet verified.
-- Redesigned real app UI: a calmer navigation rail, responsive concierge workspace, model readiness and cost indicators, and a dedicated execution inspector. Verified in Chromium on desktop and a 390px mobile viewport using the real app with an offline mocked provider; no live model calls.
+```sh
+git clone https://github.com/Murtuza-Chawala/AskCorp.git
+cd AskCorp
+python -m venv .venv
+source .venv/bin/activate  # Windows PowerShell users can run .venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --port 8000
+```
 
-![Redesigned AskCorp workspace with Grok selected](docs/screenshots/08-grok-workspace-redesign.jpg)
+Open [the workspace](http://localhost:8000) and sign in as **Murtuza**. Choose **Multi-agent** to see a leave balance and VPN health together. Open the retrieved sections to inspect their wording and search ranks.
+
+![Local HR and IT answer with real tool results and an execution trace](docs/screenshots/local-workspace.jpg)
+
+### Take a claim from preview to decision
+
+| Try this | Look for |
+| --- | --- |
+| Open **Preview expense** and select Client Meals | ₹4,500 requires a manager. Change it to ₹12,500 and the reviewer changes to admin. |
+| Choose **Request approval** | The workflow pauses. The ledger stays unchanged. |
+| Open **Approvals** and switch to Priya or Arjun | An eligible second person can add a note and approve or reject. |
+| Switch back to Murtuza | Review the decision, then check the expense in the workspace after approval. |
+| As a manager, open **Observability** and run the 15 local checks | The evaluation uses disposable tickets, claims and traces. Only its report stays in the workspace. |
 
 <details>
-<summary>See the redesigned sign-in, offline expense approval, mobile layout and interactive walkthrough</summary>
+<summary>See the mobile expense preview</summary>
 
-![New sign-in](docs/screenshots/07-grok-auth-redesign.jpg)
-![Offline synthetic expense approval; model response is simulated](docs/screenshots/09-grok-approval-offline.jpg)
-![Mobile workspace](docs/screenshots/10-grok-mobile-redesign.jpg)
-![Standalone offline simulation](docs/screenshots/11-grok-interactive-showcase.jpg)
-
-[UI verification notes](docs/grok-ui-verification.md)
+<img src="docs/screenshots/expense-preview.jpg" width="320" alt="Expense limit and admin review on a mobile screen" />
 
 </details>
+
+**Scope.** Keep this demo on localhost. Persona switching is intentionally open, receipts are simulated and the stand-alone MCP server assumes a trusted caller. Use synthetic inputs. Local mode quotes matching passages and has no conversational memory. It cannot reliably interpret every phrasing or enforce every policy condition. Cloud models are optional and can incur charges.
+
+[Docker setup](#-run-with-docker-compose-recommended) · [Tests](#-running-tests--15-case-golden-evals) · [Grok integration](docs/grok-quickstart.md) · [Scripted walkthrough](docs/grok-showcase/index.html)
 
 ---
 
@@ -66,7 +82,7 @@ In most enterprises, employee workflows are fragmented across HR portals, IT Ser
 
 **AskCorp** unifies **HR**, **IT Service Desk**, and **Finance** behind a single conversational enterprise concierge featuring:
 
-- 🛡️ **Defense-in-Depth Safety Guardrails** — Blocks prompt injections, SQL/HITL bypass attacks, and automatically redacts PII (emails, credit cards, SSN, PAN, Aadhaar) *before* any LLM call.
+- 🛡️ **Input checks** — Pattern matching flags common injection attempts and masks recognized personal identifiers in incoming chat text before checkpointing.
 - 🧭 **Multi-Agent LangGraph Orchestration** — A Supervisor router plans single- or multi-agent execution (e.g., `["hr", "it"]`) over a durable `SqliteSaver`-backed `StateGraph`.
 - 📚 **Citation-backed Hybrid RAG** — Combines dense semantic vectors (**FAISS + FastEmbed ONNX `BAAI/bge-small-en-v1.5`**) with exact lexical matching (**BM25Okapi**), department metadata filters, and **Reciprocal Rank Fusion (RRF)** with inline `[doc#section]` citations.
 - ⏸️ **Restart-Safe Native HITL Approvals** — High-risk database writes (Finance expenses, HR leave commits) suspend cleanly via LangGraph's native `interrupt()` and resume via `Command(resume=...)` only after a **Manager** or **Admin** approves through RBAC-enforced JWT auth.
@@ -203,7 +219,7 @@ AskCorp/
 
 ## 🐳 Run with Docker Compose (Recommended)
 
-AskCorp ships with a **multi-stage production `Dockerfile`** (Python 3.12 slim, non-root `askcorp` user, built-in `HEALTHCHECK`) and **`docker-compose.yml`** with persistent named SQLite volumes.
+AskCorp ships with a **multi-stage `Dockerfile`** (Python 3.12 slim, non-root `askcorp` user, built-in `HEALTHCHECK`) and **`docker-compose.yml`** with persistent named SQLite volumes.
 
 ### 1. Configure environment variables
 
@@ -212,7 +228,7 @@ git clone https://github.com/Murtuza-Chawala/AskCorp.git
 cd AskCorp
 
 cp .env.example .env
-# Edit .env and add your free GEMINI_API_KEY from https://aistudio.google.com/apikey
+# Leave the keys blank for local mode.
 # (Optional: add OPENROUTER_API_KEY, LANGFUSE_*, or GOOGLE_CLIENT_* keys)
 ```
 
@@ -241,7 +257,7 @@ docker compose --profile mcp up --build
 docker build -t askcorp:latest .
 docker run -d \
   --name askcorp-concierge \
-  -p 8000:8000 \
+  -p 127.0.0.1:8000:8000 \
   --env-file .env \
   -v askcorp_data:/app/data \
   askcorp:latest
@@ -267,14 +283,14 @@ docker compose down -v
 
 ## 🚀 Quickstart (Local Python)
 
-Prefer running directly in a Python virtual environment without Docker? Takes under 2 minutes:
+Use Python 3.12 for the following commands.
 
 ```bash
 # 1. Clone & enter repository
 git clone https://github.com/Murtuza-Chawala/AskCorp.git
 cd AskCorp
 
-# 2. Configure environment (add your free GEMINI_API_KEY in .env)
+# 2. Configure optional integrations (blank keys use local mode)
 cp .env.example .env
 
 # 3. Create virtual environment & install dependencies
@@ -293,20 +309,18 @@ uvicorn app.main:app --reload --port 8000
 
 Open **http://localhost:8000** in your browser!
 
-> **Note:** On first startup, `FastEmbed` downloads the lightweight ONNX embedding model (`BAAI/bge-small-en-v1.5`) once and automatically builds the SQLite database (`data/askcorp.db`) and Hybrid RAG index.
+With no provider key, the default Gemini configuration resolves to local mode. Set `DEFAULT_LLM_PROVIDER=local` to force local startup even with credentials present. Local startup uses feature hashing for vector search. A configured cloud startup can download the FastEmbed ONNX model. The index is shared across chat modes. Switching modes in the UI selects the response engine for that request.
 
 ---
 
 ## 🔐 Interactive SSO, RBAC & HITL Walkthrough
 
-1. Sign in as **Murtuza Chawala (`EMPLOYEE`)** from the Enterprise SSO IdP screen.
-2. Click the showcase chip: **`💰 ₹4,500 Expense (HITL Pause)`**.
-3. Watch **LangGraph** execute live in the right sidebar:
-   `Safety Guardrail` → `Supervisor Router` → `Finance Agent` (Hybrid RAG + `validate_expense_policy` dry-run) → **PAUSED at `interrupt()`**!
-4. Notice the **RBAC enforcement**: as `EMPLOYEE`, approval is blocked (attempting `POST /api/hitl/decide` returns `HTTP 403 RBAC Denied` and writes an entry to `audit_logs`).
-5. Use the top-right **Switch SSO Persona** dropdown to switch live to **Priya Deshmukh (`MANAGER`)**.
-6. Open **✅ Approvals** and click **Approve & Resume Graph** — LangGraph resumes the exact frozen SQLite checkpoint via `Command(resume=...)`, invokes `mcp:record_approved_expense`, updates the live SQLite ledger, and records an immutable audit trail entry!
-7. Also try **`🛡️ Prompt Injection Attack`** and **`🔒 PII Redaction Test`** to see the pre-LLM Safety Guardrail in action.
+See [the expense walkthrough](#take-a-claim-from-preview-to-decision). For leave, try `Submit 2 days of casual leave starting YYYY-MM-DD` with a future date. Incomplete requests ask for details. Each submission needs its own message.
+
+- Requests above the standard category limit or above ₹10,000 require an admin in this demo. Reviewers cannot decide their own requests.
+- Each chat message starts a new durable run. Omit `thread_id` or pass a unique ID. Reusing an ID returns a conflict over REST or an error event over SSE. Save the returned ID for the decision endpoint. Clearing chat only clears the visible transcript.
+- The decision, ledger write and audit entry share a SQLite transaction. The LangGraph checkpoint database is separate. Run one server process for this prototype.
+- The demo role selector is separate from optional Google sign-in. Do not expose it to untrusted users.
 
 ---
 
@@ -338,29 +352,36 @@ Defined in `mcp_server/server.py` (runnable in-process or standalone via `python
 | `GET` | `/api/auth/google/login` | Public | Initiate Google OAuth 2.0 / OIDC login flow |
 | `POST` | `/api/chat` | Authenticated | Run synchronous LangGraph multi-agent turn |
 | `POST` | `/api/chat/stream` | Authenticated | Stream real-time SSE node spans + final cited answer |
-| `GET` | `/api/hitl/pending` | Authenticated | List pending & historical LangGraph `interrupt()` approvals |
+| `GET` | `/api/expenses/preview` | Authenticated | Read-only policy check with `category` and `amount` in INR |
+| `GET` | `/api/hitl/pending` | Authenticated | Employees see their own requests. Reviewers see the shared inbox. |
 | `POST` | `/api/hitl/decide` | `manager` / `admin` | Resume paused LangGraph thread via `Command(resume=...)` |
-| `GET` | `/api/workspace/snapshot` | Authenticated | Live SQLite snapshot (leaves, IT services, tickets, expenses) |
+| `GET` | `/api/workspace/snapshot` | Authenticated | Personal balances, tickets and expenses plus shared IT health |
 | `GET` | `/api/kb/search` | Authenticated | Interactive Hybrid RAG search returning FAISS, BM25 & RRF ranks |
 | `POST` | `/api/kb/upload` | `manager` / `admin` | Hot-ingest a new Markdown policy and rebuild FAISS + BM25 index |
-| `GET` | `/api/admin/observability` | Authenticated | KPI metrics, span trace waterfall & latest eval run |
-| `GET` | `/api/admin/audit-logs` | Authenticated | RBAC & security audit trail |
-| `POST` | `/api/evals/run` | `manager` / `admin` | Run 15-case Golden Dataset + LLM-as-a-Judge evaluation suite |
+| `GET` | `/api/admin/observability` | `manager` / `admin` | KPI metrics, span trace waterfall & latest eval run |
+| `GET` | `/api/admin/audit-logs` | `manager` / `admin` | RBAC & security audit trail |
+| `POST` | `/api/evals/run` | `manager` / `admin` | Run local checks by default. Use `?mode=configured` for the configured provider and optional judge. |
 
 ---
 
 ## 🧪 Running Tests & 15-Case Golden Evals
 
 ```bash
-# 1. Fast unit & integration test suite (14 tests: Guardrails, Hybrid RAG, FastMCP, HITL, SSO/RBAC)
-pytest tests/ -k "not eval" -v
+# No API credentials needed
+python -m pytest -q
 
-# 2. Full 15-case Golden Dataset + LLM-as-a-Judge evaluation suite
+# Optional desktop and mobile browser checks
+python -m pip install playwright
+python -m playwright install chromium
+python scripts/check_workspace.py
+
+# Run with the server's configured provider. Cloud usage may incur charges.
 python -m evals.run_evals
-
-# 3. Pytest evaluation quality gate (requires valid GEMINI_API_KEY in .env)
-ASKCORP_FULL_EVAL=1 pytest tests/test_golden_evals.py -v
 ```
+
+The 15 local cases require the exact set of routed domains, guardrail outcome, expected approval state, every expected keyword and the expected document among retrieved sources. This checks repeatable behavior on the included fixtures. It does not measure general model quality. The local report leaves groundedness unrated. A missing or invalid required judge response fails the case.
+
+Tests use temporary databases and mocked Grok responses. For live evaluation, configure the desired provider explicitly and use the CLI above. Only use synthetic data with external providers.
 
 ---
 
@@ -368,7 +389,7 @@ ASKCORP_FULL_EVAL=1 pytest tests/test_golden_evals.py -v
 
 Zero code changes required — just populate the corresponding variables in `.env`:
 
-- **Langfuse Cloud (Free Tier)**: Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (from [cloud.langfuse.com](https://cloud.langfuse.com)) to stream every LangGraph execution trace to Langfuse Cloud alongside the built-in SQLite Trace Explorer.
+- **Langfuse Cloud (Free Tier)**: Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (from [cloud.langfuse.com](https://cloud.langfuse.com)) to send model-backed workflow traces to Langfuse Cloud alongside the built-in SQLite Trace Explorer.
 - **Google OAuth 2.0 / OIDC**: Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` with authorized redirect URI `http://localhost:8000/api/auth/google/callback`.
 - **Optional Grok 4.7 (paid):** Set `GROK_ENABLED=true` and supply your own `XAI_API_KEY` server-side; leave both unset for the original free-tier workflow. Select Grok 4.7 from the chat dropdown, or set `DEFAULT_LLM_PROVIDER=grok`. Requests use the [official Responses endpoint](https://docs.grok.com/developers/grok-4-7), with storage disabled, low reasoning effort and a 4096-token output cap. Grok is never a fallback from free providers, and Grok failures do not transmit prompts to a different provider. Use synthetic data only unless you have an appropriate data agreement; the storage option is not a guarantee of provider retention behavior. The dashboard estimates token charges using standard-context listed rates ($2/M input, $6/M output, without cache discounts; checked 2026-12-24). This is not an invoice or a spending cap. Check actual [provider pricing](https://docs.grok.com/developers/models/grok-4.7) and console usage. See the [Grok quickstart and offline smoke workflow](docs/grok-quickstart.md) for a reproducible, credential-free HTTP-contract and app-level test; live API quality and costs have not been verified.
 - **OpenRouter Free Models**: Set `OPENROUTER_API_KEY` (from [openrouter.ai/keys](https://openrouter.ai/keys)) to live-switch between Gemini Flash, Llama 3.3 70B, Qwen 2.5 72B, and DeepSeek R1 free models directly from the chat UI dropdown.

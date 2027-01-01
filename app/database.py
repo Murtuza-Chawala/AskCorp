@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -30,8 +31,21 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_db_override: ContextVar[Path | None] = ContextVar("db_override", default=None)
+
+
+@contextmanager
+def isolated_database(path: Path) -> Iterator[None]:
+    """Scope tool calls and traces to an evaluation, including LangGraph worker contexts."""
+    token = _db_override.set(path)
+    try:
+        yield
+    finally:
+        _db_override.reset(token)
+
+
 def get_db_path() -> Path:
-    path = get_settings().db_file
+    path = _db_override.get() or get_settings().db_file
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -52,6 +66,8 @@ def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
 
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS chat_runs (thread_id TEXT PRIMARY KEY);
+
 CREATE TABLE IF NOT EXISTS users (
     user_id TEXT PRIMARY KEY,
     email TEXT UNIQUE NOT NULL,
@@ -201,6 +217,7 @@ def init_db(db_path: Path | None = None) -> None:
     now = utc_now()
     with get_conn(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        conn.execute("INSERT OR IGNORE INTO chat_runs SELECT thread_id FROM traces UNION SELECT thread_id FROM pending_hitl")
 
         # Seed employees
         employees = [
@@ -291,8 +308,9 @@ def log_audit(
     status: str = "SUCCESS",
     details: dict[str, Any] | None = None,
     db_path: Path | None = None,
+    *, conn: sqlite3.Connection | None = None,
 ) -> None:
-    with get_conn(db_path) as conn:
+    with (nullcontext(conn) if conn is not None else get_conn(db_path)) as conn:
         conn.execute(
             """INSERT INTO audit_logs
                (timestamp, actor_email, actor_role, action, resource, status, details_json)

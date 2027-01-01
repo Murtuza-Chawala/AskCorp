@@ -132,6 +132,8 @@ class _EmbeddingBackend:
         self._model = None
         self.backend_name = "hashed-tfidf-fallback"
         self.dim = 384
+        if get_settings().effective_provider == "local":
+            return
         try:
             from fastembed import TextEmbedding
 
@@ -228,9 +230,8 @@ class HybridRAGEngine:
             if (not department or c.department.lower() == department.lower())
             and (not doc_type or c.doc_type.lower() == doc_type.lower())
         ]
-        # Fall back to all chunks if metadata filter is too narrow
         if not eligible:
-            eligible = list(range(len(self.chunks)))
+            return []
         eligible_set = set(eligible)
 
         # 1. Dense FAISS search

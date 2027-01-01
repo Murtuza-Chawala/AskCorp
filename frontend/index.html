@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AskCorp — Enterprise Multi-Agent AI Concierge</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
 </head>
 <body>
   <!-- ==================== SSO LOGIN OVERLAY ==================== -->
@@ -36,7 +36,7 @@
       </div>
 
       <p class="auth-desc">
-        Choose a local demo persona to explore the workflow, or sign in with SSO if configured. Model access depends on your server configuration.
+        Choose a local demo persona to explore the workflow, or sign in with SSO if configured. Try local policy search and tools without an API key.
       </p>
 
       <div class="sso-section">
@@ -93,9 +93,9 @@
           <div class="presets-header">
             <div><span class="eyebrow">Workspace / Concierge</span><h1 class="workspace-title">Your AI concierge</h1><span class="workspace-sub">Ask about policies or start a workflow.</span></div>
             <div class="model-picker">
-              <label for="model-select">Model</label>
+              <label for="model-select">Mode</label>
               <select id="model-select"></select>
-              <button id="new-thread-btn" class="btn-mini" onclick="startNewThread()">＋ New thread</button>
+              <button id="new-thread-btn" class="btn-mini" onclick="startNewThread()">＋ Clear chat</button>
             </div>
           </div>
           <div class="scenario-label">Suggested workflows</div><div class="preset-chips">
@@ -103,10 +103,10 @@
               <span aria-hidden="true">01</span> <b>HR &amp; leave</b>
             </button>
             <button class="preset-chip" onclick="sendPreset('My VPN is broken — check live IT service status and raise a P2 IT ticket for me.')">
-              <span aria-hidden="true">02</span> <b>IT support</b>
+              <span aria-hidden="true">02</span> <b>Open P2 ticket</b>
             </button>
-            <button class="preset-chip chip-hitl" onclick="sendPreset('Submit my ₹4,500 client dinner expense for manager approval.')">
-              <span aria-hidden="true">03</span> <b>Expense approval</b>
+            <button class="preset-chip chip-hitl" onclick="openExpense()">
+              <span aria-hidden="true">03</span> <b>Preview expense</b>
             </button>
             <button class="preset-chip" onclick="sendPreset('Check my remaining sick leave balance AND check if the Corporate VPN is healthy right now.')">
               <span aria-hidden="true">04</span> <b>Multi-agent</b>
@@ -225,7 +225,7 @@
       <div class="page-head">
         <div>
           <h2>Approvals inbox</h2>
-          <p>Active LangGraph <code>interrupt()</code> checkpoints persisted in <code>SqliteSaver</code>. Approving executes <code>Command(resume=...)</code> and commits via FastMCP.</p>
+          <p>Review the amount, policy check and requester. Only an eligible second person can approve or reject a request.</p>
         </div>
         <button class="btn-primary" onclick="loadApprovals()">↻ Refresh Inbox</button>
       </div>
@@ -238,12 +238,12 @@
       <div class="page-head">
         <div>
           <h2>Observability &amp; evaluations</h2>
-          <p>Built-in Langfuse-style Trace Waterfall Explorer + 15-case Golden Evaluation Suite + RBAC Audit Log.</p>
+          <p>Inspect traces and audit history. Local checks run on disposable data without a model judge.</p>
         </div>
         <div class="btn-row">
           <span id="langfuse-pill" class="status-pill">Langfuse</span>
           <button class="btn-ghost" onclick="loadObservability()">↻ Refresh</button>
-          <button id="run-evals-btn" class="btn-primary" onclick="runGoldenEvals()">🧪 Run 15-Case Golden Evals</button>
+          <button id="run-evals-btn" class="btn-primary" onclick="runGoldenEvals()">Run 15 local checks</button>
         </div>
       </div>
 
@@ -379,6 +379,33 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js"></script>
+  <dialog id="expense-dialog" aria-labelledby="expense-title">
+    <form id="expense-form">
+      <div class="expense-heading">
+        <span class="eyebrow">Finance / Policy preview</span>
+        <button type="button" class="btn-ghost" onclick="this.closest('dialog').close()" aria-label="Close preview">✕</button>
+      </div>
+      <h2 id="expense-title">Check an expense</h2>
+      <p>See who needs to review your claim before you send it.</p>
+      <div class="expense-fields">
+        <label>Category
+          <select id="expense-category">
+            <option>Client Meals</option><option>Team Offsite</option><option>Travel</option>
+            <option>Software / Learning</option><option>Home Office</option>
+          </select>
+        </label>
+        <label>Amount in INR
+          <input type="number" inputmode="decimal" id="expense-amount" required min="0.01" max="999999999" step="0.01" value="4500" autofocus>
+        </label>
+      </div>
+      <div id="expense-preview" role="status" aria-live="polite"></div>
+      <div class="expense-footer">
+        <button type="button" class="btn-ghost" onclick="this.closest('dialog').close()">Cancel</button>
+        <button type="submit" id="expense-send" class="btn-primary" disabled>Request approval →</button>
+      </div>
+      <p id="expense-note"></p>
+    </form>
+  </dialog>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

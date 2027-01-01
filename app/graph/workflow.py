@@ -33,6 +33,9 @@ import re
 import sqlite3
 import time
 import uuid
+from collections.abc import Callable
+from contextvars import ContextVar
+from threading import Lock
 from typing import Any, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -42,7 +45,8 @@ from langgraph.types import Command, interrupt
 
 from app.config import get_settings
 from app.database import get_conn, log_audit, utc_now
-from app.graph.guardrails import evaluate_guardrails
+from app.graph import local, requests
+from app.graph.guardrails import GuardrailResult, evaluate_guardrails
 from app.llm.router import invoke_with_fallback
 from app.observability.telemetry import TraceRecorder, get_langfuse_callback
 from app.rag.engine import get_rag_engine
@@ -119,41 +123,11 @@ def _extract_json_block(text: str) -> dict[str, Any]:
         return {}
 
 
-def _heuristic_routes(query: str) -> list[str]:
-    q = query.lower()
-    routes: list[str] = []
-    if any(k in q for k in ("leave", "paternity", "maternity", "sick", "wfh", "remote", "hybrid", "vacation", "holiday", "insurance", "referral", "benefit", "stipend", "hr", "pto")):
-        routes.append("hr")
-    if any(k in q for k in ("vpn", "ticket", "p1", "p2", "p3", "laptop", "it ", "service status", "outage", "jira", "gitlab", "sso", "wifi", "access", "password", "incident", "security", "sla")):
-        routes.append("it")
-    if any(k in q for k in ("expense", "reimburse", "dinner", "meal", "receipt", "flight", "cab", "uber", "₹", "inr", "rs", "claim", "finance", "budget", "payout")):
-        routes.append("finance")
-    return routes or ["general"]
+span_listener: ContextVar[Callable[[dict], None] | None] = ContextVar("span_listener", default=None)
 
 
-def _extract_amount_inr(text: str) -> float:
-    m = re.search(r"(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)", text, re.I)
-    if m:
-        return float(m.group(1).replace(",", ""))
-    m2 = re.search(r"\b(\d{3,6}(?:\.\d{1,2})?)\b", text)
-    if m2:
-        return float(m2.group(1))
-    return 2500.0
-
-
-def _infer_expense_category(text: str) -> str:
-    q = text.lower()
-    if any(w in q for w in ("dinner", "lunch", "meal", "client", "coffee", "hospitality")):
-        return "Client Meals"
-    if any(w in q for w in ("offsite", "team lunch")):
-        return "Team Offsite"
-    if any(w in q for w in ("flight", "cab", "uber", "ola", "travel", "hotel", "taxi")):
-        return "Travel"
-    if any(w in q for w in ("course", "cert", "voucher", "aws", "software", "learning", "exam")):
-        return "Software / Learning"
-    if any(w in q for w in ("chair", "desk", "monitor", "headset", "home office", "ergonomic")):
-        return "Home Office"
-    return "Client Meals"
+class RequestConflict(ValueError):
+    """An action was already processed or its prerequisites have changed."""
 
 
 def _add_span(state: AskCorpState, node: str, status: str, start_ts: float, details: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -164,10 +138,14 @@ def _add_span(state: AskCorpState, node: str, status: str, start_ts: float, deta
         "latency_ms": int((time.perf_counter() - start_ts) * 1000),
         "details": details or {},
     })
+    if callback := span_listener.get():
+        callback(spans[-1])
     return spans
 
 
 def _llm_callbacks_from_state(state: AskCorpState) -> tuple[list[Any], dict[str, Any]]:
+    if state["provider"] == "local":
+        return [], {}
     cbs, meta, _ = get_langfuse_callback(
         user_email=state.get("user_email", "demo@askcorp.io"),
         session_id=state.get("thread_id", "default"),
@@ -181,7 +159,10 @@ def _llm_callbacks_from_state(state: AskCorpState) -> tuple[list[Any], dict[str,
 
 def guardrail_node(state: AskCorpState) -> AskCorpState:
     t0 = time.perf_counter()
-    res = evaluate_guardrails(state["user_query"])
+    # Input is scrubbed before the first durable checkpoint.
+    res = GuardrailResult(blocked=state["blocked"], status=state["guardrail_status"],
+                          reason=state["guardrail_reason"], sanitized_text=state["user_query"],
+                          redacted_types=state["redacted_pii"])
     spans = _add_span(
         state,
         "guardrail",
@@ -258,31 +239,35 @@ def supervisor_node(state: AskCorpState) -> AskCorpState:
     actual_provider = state.get("provider", "gemini")
     actual_model = state.get("model", get_settings().default_gemini_model)
 
-    try:
-        res = invoke_with_fallback(
-            [SystemMessage(content=prompt), HumanMessage(content=query)],
-            provider=state.get("provider"),
-            model=state.get("model"),
-            temperature=0.0,
-            callbacks=cbs,
-            metadata=meta,
-        )
-        p_tok += res.prompt_tokens
-        c_tok += res.completion_tokens
-        cost += res.estimated_cost_usd
-        actual_provider = res.provider
-        actual_model = res.model
-        parsed = _extract_json_block(res.content)
-        valid = {"hr", "it", "finance", "general"}
-        agents = [a.lower() for a in parsed.get("agents", []) if isinstance(a, str) and a.lower() in valid]
-        reasoning = parsed.get("reasoning") or "Classified via Supervisor LLM."
-        if not agents:
-            agents = _heuristic_routes(query)
-            reasoning = "Fallback heuristic routing applied."
-    except Exception as exc:
-        logger.warning("Supervisor LLM routing fallback due to: %s", exc)
-        agents = _heuristic_routes(query)
-        reasoning = f"Heuristic routing fallback ({exc})"
+    if actual_provider == "local":
+        agents = local.routes(query)
+        reasoning = "Local keyword routing across HR, IT and Finance."
+    else:
+        try:
+            res = invoke_with_fallback(
+                [SystemMessage(content=prompt), HumanMessage(content=query)],
+                provider=state.get("provider"),
+                model=state.get("model"),
+                temperature=0.0,
+                callbacks=cbs,
+                metadata=meta,
+            )
+            p_tok += res.prompt_tokens
+            c_tok += res.completion_tokens
+            cost += res.estimated_cost_usd
+            actual_provider = res.provider
+            actual_model = res.model
+            parsed = _extract_json_block(res.content)
+            valid = {"hr", "it", "finance", "general"}
+            agents = [a.lower() for a in parsed.get("agents", []) if isinstance(a, str) and a.lower() in valid]
+            reasoning = parsed.get("reasoning") or "Classified via Supervisor LLM."
+            if not agents:
+                agents = local.routes(query)
+                reasoning = "Fallback heuristic routing applied."
+        except Exception as exc:
+            logger.warning("Supervisor LLM routing fallback due to: %s", exc)
+            agents = local.routes(query)
+            reasoning = "Model routing unavailable. Used local domain rules."
 
     # Preserve order & deduplicate
     deduped = list(dict.fromkeys(agents))
@@ -311,7 +296,8 @@ def hr_agent_node(state: AskCorpState) -> AskCorpState:
     query = state["sanitized_query"]
     emp_id = state.get("employee_id", "EMP-101")
     rag = get_rag_engine()
-    docs = rag.search(query, top_k=3, department="HR")
+    search_query = local.search_terms(query) if state["provider"] == "local" else query
+    docs = rag.search(search_query or query, top_k=3, department="HR")
 
     tool_calls = list(state.get("tool_calls") or [])
     balance = _get_leave_balance(emp_id)
@@ -323,22 +309,29 @@ def hr_agent_node(state: AskCorpState) -> AskCorpState:
     # Detect if user explicitly wants to submit/apply for leave -> propose HITL!
     hitl_proposal = state.get("hitl_proposal")
     q_low = query.lower()
-    wants_leave_submit = any(w in q_low for w in ("apply for", "submit leave", "book leave", "request leave", "take leave", "apply leave"))
-    if wants_leave_submit and hitl_proposal is None:
-        days_match = re.search(r"\b(\d{1,2})\s*(?:day|days)\b", q_low)
-        days = int(days_match.group(1)) if days_match else 2
-        ltype = "Sick" if "sick" in q_low else ("Paternity" if "paternity" in q_low else ("Casual" if "casual" in q_low else "Privilege"))
+    wants_leave_submit = requests.is_instruction(query) and bool(re.search(
+        r"\b(?:apply for|submit|book|request|take|apply)\b.*\bleave\b", q_low
+    ))
+    details = requests.leave_details(query) if wants_leave_submit else None
+    clarification = ""
+    if wants_leave_submit and requests.expense_requested(query) and requests.amount_inr(query):
+        clarification = "Please submit leave and expense requests separately. No leave request created."
+    elif wants_leave_submit and not details:
+        clarification = ("No leave request created. Include the duration, leave type and a valid start date. "
+                         "Try ‘Submit 2 days of casual leave starting YYYY-MM-DD’.")
+    elif details and hitl_proposal is None:
+        ltype, days, start_date = details
         hitl_proposal = {
             "action_type": "HR_LEAVE_SUBMIT",
             "title": f"Leave Request — {days} Day(s) {ltype} Leave",
             "employee_id": emp_id,
             "leave_type": ltype,
             "days": days,
-            "start_date": "2026-12-15",
+            "start_date": start_date,
             "reason": query[:140],
             "policy_flag": "REQUIRES_MANAGER_APPROVAL",
             "approver_role_required": "manager",
-            "summary": f"Submit {days} day(s) of {ltype} Leave for {emp_id} (current balances: PL={balance.get('privilege_leave')}, SL={balance.get('sick_leave')}, Paternity={balance.get('paternity_leave')}).",
+            "summary": f"Submit {days} day(s) of {ltype} Leave from {start_date} for {emp_id} (current balances: PL={balance.get('privilege_leave')}, SL={balance.get('sick_leave')}, Paternity={balance.get('paternity_leave')}).",
         }
 
     context_blocks = "\n\n".join(f"{d['citation']}\n{d['content']}" for d in docs)
@@ -355,15 +348,21 @@ def hr_agent_node(state: AskCorpState) -> AskCorpState:
         f"Retrieved HR Policy Context:\n{context_blocks}"
     )
 
-    cbs, meta = _llm_callbacks_from_state(state)
-    res = invoke_with_fallback(
-        [SystemMessage(content=sys_prompt), HumanMessage(content=user_msg)],
-        provider=state.get("provider"),
-        model=state.get("model"),
-        temperature=0.1,
-        callbacks=cbs,
-        metadata=meta,
-    )
+    if clarification:
+        res = local.result(clarification)
+    elif state["provider"] == "local":
+        facts = local.leave_facts(query, balance, hitl_proposal)
+        res = local.answer(query, docs, facts)
+    else:
+        cbs, meta = _llm_callbacks_from_state(state)
+        res = invoke_with_fallback(
+            [SystemMessage(content=sys_prompt), HumanMessage(content=user_msg)],
+            provider=state.get("provider"),
+            model=state.get("model"),
+            temperature=0.1,
+            callbacks=cbs,
+            metadata=meta,
+        )
 
     outputs = dict(state.get("agent_outputs") or {})
     outputs["hr"] = res.content
@@ -397,7 +396,8 @@ def it_agent_node(state: AskCorpState) -> AskCorpState:
     query = state["sanitized_query"]
     emp_id = state.get("employee_id", "EMP-101")
     rag = get_rag_engine()
-    docs = rag.search(query, top_k=3, department="IT")
+    search_query = local.search_terms(query) if state["provider"] == "local" else query
+    docs = rag.search(search_query or query, top_k=3, department="IT")
 
     tool_calls = list(state.get("tool_calls") or [])
     q_low = query.lower()
@@ -413,9 +413,7 @@ def it_agent_node(state: AskCorpState) -> AskCorpState:
 
     # Create a ticket via FastMCP if the employee asks to raise/create/log/open one
     created_ticket: dict[str, Any] | None = None
-    wants_ticket = any(w in q_low for w in ("raise", "create", "open", "log", "submit", "file")) and any(
-        w in q_low for w in ("ticket", "incident", "p1", "p2", "p3", "p4", "issue", "support")
-    )
+    wants_ticket = requests.ticket_requested(query)
     if wants_ticket:
         prio_match = re.search(r"\b(p[1-4])\b", q_low)
         priority = prio_match.group(1).upper() if prio_match else ("P2" if "vpn" in q_low else "P3")
@@ -454,15 +452,19 @@ def it_agent_node(state: AskCorpState) -> AskCorpState:
         f"Retrieved IT Policy Context:\n{context_blocks}"
     )
 
-    cbs, meta = _llm_callbacks_from_state(state)
-    res = invoke_with_fallback(
-        [SystemMessage(content=sys_prompt), HumanMessage(content=user_msg)],
-        provider=state.get("provider"),
-        model=state.get("model"),
-        temperature=0.1,
-        callbacks=cbs,
-        metadata=meta,
-    )
+    if state["provider"] == "local":
+        facts = local.it_facts(services, created_ticket, tickets, query)
+        res = local.answer(query, docs, facts)
+    else:
+        cbs, meta = _llm_callbacks_from_state(state)
+        res = invoke_with_fallback(
+            [SystemMessage(content=sys_prompt), HumanMessage(content=user_msg)],
+            provider=state.get("provider"),
+            model=state.get("model"),
+            temperature=0.1,
+            callbacks=cbs,
+            metadata=meta,
+        )
 
     outputs = dict(state.get("agent_outputs") or {})
     outputs["it"] = res.content
@@ -499,56 +501,49 @@ def finance_agent_node(state: AskCorpState) -> AskCorpState:
     query = state["sanitized_query"]
     emp_id = state.get("employee_id", "EMP-101")
     rag = get_rag_engine()
-    docs = rag.search(query, top_k=3, department="Finance")
+    search_query = local.search_terms(query) if state["provider"] == "local" else query
+    docs = rag.search(search_query or query, top_k=3, department="Finance")
 
     tool_calls = list(state.get("tool_calls") or [])
     existing_expenses = _list_expenses(emp_id)
     tool_calls.append({"tool": "mcp:list_expenses", "args": {"employee_id": emp_id}, "result": f"{len(existing_expenses)} expenses"})
 
-    q_low = query.lower().strip()
-    is_policy_question = q_low.startswith(("what ", "when ", "how ", "which ", "can i ", "is there ")) and not any(
-        w in q_low for w in ("submit", "for approval", "manager approval", "log expense", "reimburse my")
-    )
-    has_submit_verb = any(
-        w in q_low
-        for w in (
-            "submit ",
-            "submit my",
-            "reimburse my",
-            "expense my",
-            "log expense",
-            "file expense",
-            "for approval",
-            "manager approval",
-        )
-    ) or bool(re.search(r"\bclaim\s+(?:₹|rs\.?|inr|\d)", q_low))
-    wants_submit = (not is_policy_question) and has_submit_verb and (
-        any(ch.isdigit() for ch in query) or any(w in q_low for w in ("dinner", "meal", "cab", "flight", "chair", "course", "voucher", "expense"))
-    )
-
     hitl_proposal = state.get("hitl_proposal")
     validation: dict[str, Any] | None = None
-    if wants_submit:
-        amount = _extract_amount_inr(query)
-        category = _infer_expense_category(query)
+    wants_submit = requests.expense_requested(query)
+    amount = requests.amount_inr(query)
+    category = requests.expense_category(query)
+    clarification = ""
+    if wants_submit and re.search(r"\bleave\b", query, re.I):
+        clarification = "Please submit leave and expense requests separately. No expense request created."
+    elif wants_submit and hitl_proposal:
+        clarification = "Submit each action separately. No additional expense request was created."
+    elif wants_submit and (not amount or not category):
+        clarification = ("No expense request created. Include one positive INR amount and a category. "
+                         "Try ‘Submit my ₹4,500 client dinner expense’.")
+    elif wants_submit:
         validation = _validate_expense_policy(category, amount)
         tool_calls.append({"tool": "mcp:validate_expense_policy", "args": {"category": category, "amount_inr": amount}, "result": validation})
-        hitl_proposal = {
-            "action_type": "FINANCE_EXPENSE_SUBMIT",
-            "title": f"Expense Claim — ₹{amount:,.0f} ({category})",
-            "employee_id": emp_id,
-            "category": category,
-            "amount_inr": amount,
-            "description": query[:140],
-            "receipt_ref": f"RCPT-{uuid.uuid4().hex[:6].upper()}",
-            "policy_flag": validation["policy_flag"],
-            "standard_limit_inr": validation["standard_limit_inr"],
-            "approver_role_required": validation["approver_role_required"],
-            "summary": (
-                f"Record ₹{amount:,.0f} ({category}) expense for {emp_id}. "
-                f"Policy check: {validation['policy_flag']} (Limit: ₹{validation['standard_limit_inr']:,.0f})."
-            ),
-        }
+        if validation["approver_role_required"] == "admin" and state["user_role"] == "admin":
+            clarification = ("No expense request created. This claim requires a different admin. "
+                             "Use an employee persona to try the demo.")
+        else:
+            hitl_proposal = {
+                "action_type": "FINANCE_EXPENSE_SUBMIT",
+                "title": f"Expense Claim — ₹{amount:,.2f} ({category})",
+                "employee_id": emp_id,
+                "category": category,
+                "amount_inr": amount,
+                "description": query[:140],
+                "receipt_ref": f"RCPT-{uuid.uuid4().hex[:6].upper()}",
+                "policy_flag": validation["policy_flag"],
+                "standard_limit_inr": validation["standard_limit_inr"],
+                "approver_role_required": validation["approver_role_required"],
+                "summary": (
+                    f"Record ₹{amount:,.2f} ({category}) expense for {emp_id}. "
+                    f"Policy check: {validation['policy_flag']} (Limit: ₹{validation['standard_limit_inr']:,.0f})."
+                ),
+            }
 
     context_blocks = "\n\n".join(f"{d['citation']}\n{d['content']}" for d in docs)
     sys_prompt = (
@@ -564,15 +559,22 @@ def finance_agent_node(state: AskCorpState) -> AskCorpState:
         f"Retrieved Finance Policy Context:\n{context_blocks}"
     )
 
-    cbs, meta = _llm_callbacks_from_state(state)
-    res = invoke_with_fallback(
-        [SystemMessage(content=sys_prompt), HumanMessage(content=user_msg)],
-        provider=state.get("provider"),
-        model=state.get("model"),
-        temperature=0.1,
-        callbacks=cbs,
-        metadata=meta,
-    )
+    if clarification:
+        res = local.result(clarification)
+    elif state["provider"] == "local":
+        facts = [f"**{category} · ₹{amount:,.2f}** needs {validation['approver_role_required']} approval. "
+                 f"Policy check · {validation['policy_flag']}"] if validation else []
+        res = local.answer(query, docs, facts)
+    else:
+        cbs, meta = _llm_callbacks_from_state(state)
+        res = invoke_with_fallback(
+            [SystemMessage(content=sys_prompt), HumanMessage(content=user_msg)],
+            provider=state.get("provider"),
+            model=state.get("model"),
+            temperature=0.1,
+            callbacks=cbs,
+            metadata=meta,
+        )
 
     outputs = dict(state.get("agent_outputs") or {})
     outputs["finance"] = res.content
@@ -581,7 +583,7 @@ def finance_agent_node(state: AskCorpState) -> AskCorpState:
     spans = _add_span(
         state,
         "finance_agent",
-        "HITL_PROPOSED" if wants_submit else "COMPLETED",
+        "HITL_PROPOSED" if validation and hitl_proposal else "COMPLETED",
         t0,
         {"rag_chunks": len(docs), "validation": validation},
     )
@@ -605,7 +607,8 @@ def general_agent_node(state: AskCorpState) -> AskCorpState:
     t0 = time.perf_counter()
     query = state["sanitized_query"]
     rag = get_rag_engine()
-    docs = rag.search(query, top_k=3)
+    search_query = local.search_terms(query) if state["provider"] == "local" else query
+    docs = rag.search(search_query or query, top_k=3)
     context_blocks = "\n\n".join(f"{d['citation']}\n{d['content']}" for d in docs)
 
     sys_prompt = (
@@ -613,15 +616,19 @@ def general_agent_node(state: AskCorpState) -> AskCorpState:
         "Briefly explain how you can help (HR leave balances & policies, IT service status & P1-P4 tickets, "
         "Finance expense claims with Manager HITL approval) and answer the user's question using any relevant policy snippets with citations."
     )
-    cbs, meta = _llm_callbacks_from_state(state)
-    res = invoke_with_fallback(
-        [SystemMessage(content=sys_prompt), HumanMessage(content=f"Query: {query}\n\nPolicy Context:\n{context_blocks}")],
-        provider=state.get("provider"),
-        model=state.get("model"),
-        temperature=0.2,
-        callbacks=cbs,
-        metadata=meta,
-    )
+    if state["provider"] == "local":
+        facts = []
+        res = local.answer(query, docs, facts)
+    else:
+        cbs, meta = _llm_callbacks_from_state(state)
+        res = invoke_with_fallback(
+            [SystemMessage(content=sys_prompt), HumanMessage(content=f"Query: {query}\n\nPolicy Context:\n{context_blocks}")],
+            provider=state.get("provider"),
+            model=state.get("model"),
+            temperature=0.2,
+            callbacks=cbs,
+            metadata=meta,
+        )
 
     outputs = dict(state.get("agent_outputs") or {})
     outputs["general"] = res.content
@@ -642,6 +649,14 @@ def general_agent_node(state: AskCorpState) -> AskCorpState:
     }
 
 
+def can_review(user: dict, requester: str, proposal: dict) -> bool:
+    if user["email"] == requester:
+        return False
+    return user["role"] == "admin" or (
+        user["role"] == "manager" and proposal.get("approver_role_required") == "manager"
+    )
+
+
 def hitl_approval_node(state: AskCorpState) -> AskCorpState:
     """Native LangGraph `interrupt()` HITL gate!
 
@@ -653,12 +668,15 @@ def hitl_approval_node(state: AskCorpState) -> AskCorpState:
     t0 = time.perf_counter()
     proposal = dict(state.get("hitl_proposal") or {})
     thread_id = state["thread_id"]
-    hitl_id = proposal.get("hitl_id") or f"HITL-{thread_id[-8:].upper()}"
+    hitl_id = proposal.get("hitl_id") or f"HITL-{uuid.uuid5(uuid.NAMESPACE_URL, thread_id).hex[:16].upper()}"
     proposal["hitl_id"] = hitl_id
     proposal["thread_id"] = thread_id
 
-    # Idempotent upsert into pending_hitl BEFORE interrupt() (safe on node replay!)
+    # A replay may resume an approval created by a previous version of AskCorp.
     with get_conn() as conn:
+        previous = conn.execute("SELECT hitl_id FROM pending_hitl WHERE thread_id = ?", (thread_id,)).fetchone()
+        if previous:
+            hitl_id = proposal["hitl_id"] = previous["hitl_id"]
         conn.execute(
             """INSERT OR IGNORE INTO pending_hitl
                (hitl_id, thread_id, action_type, requested_by, requested_by_name, employee_id, summary, payload_json, status, created_at)
@@ -679,53 +697,60 @@ def hitl_approval_node(state: AskCorpState) -> AskCorpState:
     # >>> NATIVE LANGGRAPH INTERRUPT — Graph pauses here until Command(resume=...) <<<
     decision_payload = interrupt(proposal)
 
-    decision = (decision_payload.get("decision") if isinstance(decision_payload, dict) else str(decision_payload)).lower().strip()
-    decided_by = decision_payload.get("decided_by", "manager@askcorp.io") if isinstance(decision_payload, dict) else "manager@askcorp.io"
-    comment = decision_payload.get("comment", "") if isinstance(decision_payload, dict) else ""
+    decision = decision_payload["decision"]
+    decided_by = decision_payload["decided_by"]
+    comment = decision_payload.get("comment", "")
 
     tool_calls = list(state.get("tool_calls") or [])
     now = utc_now()
 
-    if decision == "approve":
-        if proposal.get("action_type") == "FINANCE_EXPENSE_SUBMIT":
-            db_res = _record_approved_expense(
-                employee_id=proposal["employee_id"],
-                category=proposal["category"],
-                amount_inr=float(proposal["amount_inr"]),
-                description=proposal["description"],
-                receipt_ref=proposal["receipt_ref"],
-                policy_flag=proposal["policy_flag"],
-                approved_by=decided_by,
-            )
-            tool_calls.append({"tool": "mcp:record_approved_expense", "args": proposal, "result": db_res})
-        elif proposal.get("action_type") == "HR_LEAVE_SUBMIT":
-            db_res = _submit_leave_request(
-                employee_id=proposal["employee_id"],
-                leave_type=proposal["leave_type"],
-                days=int(proposal["days"]),
-                start_date=proposal["start_date"],
-                reason=proposal["reason"],
-                approved_by=decided_by,
-            )
-            tool_calls.append({"tool": "mcp:submit_leave_request", "args": proposal, "result": db_res})
-        else:
-            db_res = {"ok": True, "status": "APPROVED"}
+    # Compare-and-set and ledger write share one transaction, including on graph replay.
+    status = "APPROVED" if decision == "approve" else "REJECTED"
+    db_res = None
+    with get_conn() as conn:
+        updated = conn.execute(
+            """UPDATE pending_hitl SET status = ?, decided_by = ?, decision_comment = ?, decided_at = ?
+               WHERE hitl_id = ? AND thread_id = ? AND status = 'PENDING'""",
+            (status, decided_by, comment, now, hitl_id, thread_id),
+        )
+        if updated.rowcount != 1:
+            raise RequestConflict("This approval is no longer pending.")
+        if decision == "approve":
+            if proposal.get("action_type") == "FINANCE_EXPENSE_SUBMIT":
+                db_res = _record_approved_expense(
+                    employee_id=proposal["employee_id"],
+                    category=proposal["category"],
+                    amount_inr=float(proposal["amount_inr"]),
+                    description=proposal["description"],
+                    receipt_ref=proposal["receipt_ref"],
+                    policy_flag=proposal["policy_flag"],
+                    approved_by=decided_by,
+                    conn=conn,
+                )
+                tool_calls.append({"tool": "mcp:record_approved_expense", "args": proposal, "result": db_res})
+            elif proposal.get("action_type") == "HR_LEAVE_SUBMIT":
+                db_res = _submit_leave_request(
+                    employee_id=proposal["employee_id"],
+                    leave_type=proposal["leave_type"],
+                    days=int(proposal["days"]),
+                    start_date=proposal["start_date"],
+                    reason=proposal["reason"],
+                    approved_by=decided_by,
+                    conn=conn,
+                )
+                tool_calls.append({"tool": "mcp:submit_leave_request", "args": proposal, "result": db_res})
+            else:
+                raise RequestConflict("Unsupported approval action.")
 
-        with get_conn() as conn:
-            conn.execute(
-                "UPDATE pending_hitl SET status = 'APPROVED', decided_by = ?, decision_comment = ?, decided_at = ? WHERE hitl_id = ?",
-                (decided_by, comment, now, hitl_id),
-            )
-        log_audit(decided_by, "manager/admin", "HITL_APPROVED", hitl_id, "APPROVED", {"db_result": db_res, "comment": comment})
-        hitl_result = {"decision": "APPROVED", "decided_by": decided_by, "comment": comment, "db_result": db_res, "hitl_id": hitl_id}
-    else:
-        with get_conn() as conn:
-            conn.execute(
-                "UPDATE pending_hitl SET status = 'REJECTED', decided_by = ?, decision_comment = ?, decided_at = ? WHERE hitl_id = ?",
-                (decided_by, comment, now, hitl_id),
-            )
-        log_audit(decided_by, "manager/admin", "HITL_REJECTED", hitl_id, "REJECTED", {"comment": comment})
-        hitl_result = {"decision": "REJECTED", "decided_by": decided_by, "comment": comment, "db_result": None, "hitl_id": hitl_id}
+            if not db_res["ok"]:
+                # Leave the original proposal open. A fresh interrupt lets a reviewer reject
+                # or retry without replaying the previous approval from the checkpoint.
+                conn.rollback()
+                return {"hitl_result": {"decision": "RETRY", "error": db_res["error"]}}
+        log_audit(decided_by, decision_payload["role"], "HITL_" + status, hitl_id, status,
+                  {"db_result": db_res, "comment": comment}, conn=conn)
+    hitl_result = {"decision": status, "decided_by": decided_by, "comment": comment,
+                   "db_result": db_res, "hitl_id": hitl_id}
 
     spans = _add_span(state, "hitl_approval", hitl_result["decision"], t0, {"hitl_id": hitl_id, "decided_by": decided_by})
     return {
@@ -818,9 +843,13 @@ class AskCorpBrain:
         if cp_file != ":memory:":
             get_settings().checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(cp_file, check_same_thread=False)
+        self._review_lock = Lock()
         self._checkpointer = SqliteSaver(self._conn)
         self._checkpointer.setup()
         self.graph = self._build_graph()
+
+    def close(self) -> None:
+        self._conn.close()
 
     def _build_graph(self):
         builder = StateGraph(AskCorpState)
@@ -850,7 +879,10 @@ class AskCorpBrain:
         builder.add_conditional_edges("finance_agent", route_next_agent, dispatch_map)
         builder.add_conditional_edges("general_agent", route_next_agent, dispatch_map)
 
-        builder.add_edge("hitl_approval", "synthesizer")
+        builder.add_conditional_edges(
+            "hitl_approval", lambda state: state["hitl_result"]["decision"],
+            {"RETRY": "hitl_approval", "APPROVED": "synthesizer", "REJECTED": "synthesizer"},
+        )
         builder.add_edge("synthesizer", END)
 
         return builder.compile(checkpointer=self._checkpointer)
@@ -863,13 +895,21 @@ class AskCorpBrain:
         provider: str | None = None,
         model: str | None = None,
     ) -> dict[str, Any]:
-        tid = thread_id or f"thr-{uuid.uuid4().hex[:10]}"
+        tid = thread_id or f"thr-{uuid.uuid4().hex}"
+        # Each graph invocation owns one durable checkpoint and at most one decision.
+        with get_conn() as conn:
+            if not conn.execute(
+                "INSERT OR IGNORE INTO chat_runs(thread_id) VALUES (?)", (tid,)
+            ).rowcount:
+                raise RequestConflict("This request ID is already in use. Start a new request.")
         settings = get_settings()
-        prov = (provider or settings.default_llm_provider).strip().lower()
+        prov = (provider or settings.effective_provider).strip().lower()
         mod = model or settings.default_model_for(prov)
 
+        inspection = evaluate_guardrails(query)
+        query = "[blocked]" if inspection.blocked else inspection.sanitized_text
         recorder = TraceRecorder(tid, user["email"], user["role"], query)
-        cbs, meta, lf_enabled = get_langfuse_callback(user["email"], tid)
+        cbs, meta, lf_enabled = ([], {}, False) if prov == "local" else get_langfuse_callback(user["email"], tid)
         recorder.langfuse_synced = lf_enabled
 
         config: dict[str, Any] = {"configurable": {"thread_id": tid}}
@@ -881,6 +921,10 @@ class AskCorpBrain:
         initial_state: AskCorpState = {
             "thread_id": tid,
             "user_query": query,
+            "guardrail_status": inspection.status,
+            "guardrail_reason": inspection.reason,
+            "redacted_pii": inspection.redacted_types,
+            "blocked": inspection.blocked,
             "user_email": user["email"],
             "user_name": user["full_name"],
             "user_role": user["role"],
@@ -969,8 +1013,19 @@ class AskCorpBrain:
         comment: str = "",
     ) -> dict[str, Any]:
         """Resume a paused LangGraph checkpoint using `Command(resume=...)`."""
+        with self._review_lock:
+            return self._resume(thread_id, decision, approver, comment)
+
+    def _resume(self, thread_id, decision, approver, comment):
         config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
-        cbs, meta, _ = get_langfuse_callback(approver["email"], thread_id)
+        snapshot = self.graph.get_state(config)
+        if "hitl_approval" not in snapshot.next:
+            raise RequestConflict("This approval is no longer pending.")
+        proposal = snapshot.values["hitl_proposal"]
+        if not can_review(approver, snapshot.values["user_email"], proposal):
+            raise PermissionError("A different reviewer with the required role must decide this request.")
+        is_local = snapshot.values["provider"] == "local"
+        cbs, meta, _ = ([], {}, False) if is_local else get_langfuse_callback(approver["email"], thread_id)
         if cbs:
             config["callbacks"] = cbs
         if meta:
@@ -981,12 +1036,15 @@ class AskCorpBrain:
                 resume={
                     "decision": decision,
                     "decided_by": approver["email"],
+                    "role": approver["role"],
                     "comment": comment,
                 }
             ),
             config=config,
         )
 
+        if out.get("__interrupt__"):
+            raise RequestConflict(out["hitl_result"]["error"])
         return {
             "thread_id": thread_id,
             "status": "COMPLETED",
@@ -998,10 +1056,12 @@ class AskCorpBrain:
 
 
 _brain_singleton: AskCorpBrain | None = None
+_brain_lock = Lock()
 
 
 def get_brain() -> AskCorpBrain:
     global _brain_singleton
-    if _brain_singleton is None:
-        _brain_singleton = AskCorpBrain()
-    return _brain_singleton
+    with _brain_lock:
+        if _brain_singleton is None:
+            _brain_singleton = AskCorpBrain()
+        return _brain_singleton

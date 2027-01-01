@@ -33,8 +33,18 @@ class Settings(BaseSettings):
     xai_api_key: str = ""
     default_grok_model: str = "grok-4.7"
 
+    @property
+    def effective_provider(self) -> str:
+        provider = self.default_llm_provider.strip().lower()
+        if provider == "gemini" and not self.gemini_api_key.strip():
+            return "local"
+        if provider == "openrouter" and not self.openrouter_api_key.strip():
+            return "local"
+        return provider
+
     def default_model_for(self, provider: str) -> str:
         return {
+            "local": "extractive",
             "gemini": self.default_gemini_model,
             "openrouter": self.default_openrouter_model,
             "grok": self.default_grok_model,

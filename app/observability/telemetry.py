@@ -159,6 +159,8 @@ def get_observability_summary() -> dict[str, Any]:
     if latest_eval:
         ed = dict(latest_eval)
         ed["details"] = json.loads(ed.pop("details_json", "[]"))
+        if ed["avg_groundedness"] == 0:
+            ed["avg_groundedness"] = None
         eval_summary = ed
 
     return {

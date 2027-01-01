@@ -4,7 +4,6 @@ const state = {
   user: null,
   personas: [],
   googleSsoEnabled: false,
-  threadId: null,
   models: [],
   selectedProvider: 'gemini',
   selectedModel: 'gemini-flash-lite-latest',
@@ -138,7 +137,7 @@ async function demoLogin(email) {
       method: 'POST',
       body: JSON.stringify({ email }),
     });
-    enterApp(data.user);
+    await enterApp(data.user);
     showToast(`Signed in via SSO as ${data.user.full_name} (${data.user.role.toUpperCase()})`);
   } catch (e) {
     showToast('Login failed: ' + e.message);
@@ -148,19 +147,33 @@ async function demoLogin(email) {
 async function quickSwitchPersona(email) {
   if (!email || state.busy) return;
   await demoLogin(email);
-  // Refresh active tab data with new RBAC role
-  await Promise.all([refreshSnapshot(), loadApprovals(), loadObservability()]);
 }
 
 async function logout() {
+  if (state.busy) return;
   await apiFetch('/api/auth/logout', { method: 'POST' });
   state.user = null;
+  startNewThread();
+  switchTab("chat");
   document.getElementById('app-shell').classList.add('hidden');
   document.getElementById('auth-screen').classList.remove('hidden');
 }
 
 async function enterApp(user) {
+  const changingUser = state.user && state.user.email !== user.email;
   state.user = user;
+  if (changingUser) startNewThread();
+  state.providerReady = false;
+  syncComposer('Loading workspace…');
+  const employee = user.role === 'employee';
+  document.querySelector('[data-tab="admin"]').classList.toggle('hidden', employee);
+  if (employee) {
+    if (document.getElementById('tab-admin').classList.contains('active')) switchTab('chat');
+    for (const id of ['kpi-grid', 'traces-table-wrap', 'audit-table-wrap', 'eval-summary-box', 'eval-meta']) {
+      document.getElementById(id).replaceChildren();
+    }
+  }
+  if (!employee && document.getElementById('tab-admin').classList.contains('active')) loadObservability();
   document.getElementById('auth-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
 
@@ -219,7 +232,7 @@ function syncComposer(message) {
   document.getElementById('model-select').disabled = state.busy;
   document.getElementById('quick-persona-select').disabled = state.busy;
   document.querySelectorAll('.preset-chip').forEach(b => b.disabled = !enabled);
-  document.getElementById('composer-status').textContent = message || (state.busy ? 'Working through your request…' : !state.providerReady ? 'No model configured. Set a provider key in your server environment.' : state.selectedProvider === 'grok' ? 'Grok selected · API costs may apply · estimated usage appears in traces.' : 'Model configured · trace, citations and tool calls appear after execution.');
+  document.getElementById('composer-status').textContent = message || (state.busy ? 'Working through your request…' : !state.providerReady ? 'No model configured. Set a provider key in your server environment.' : state.selectedProvider === 'local' ? 'Local mode · Policy excerpts and database tools · No model calls' : state.selectedProvider === 'grok' ? 'Grok selected · API costs may apply · estimated usage appears in traces.' : 'Model configured · trace, citations and tool calls appear after execution.');
 }
 
 // -------------------- Navigation --------------------
@@ -273,7 +286,7 @@ function applyTraceToGraph(result) {
 
 function startNewThread() {
   if (state.busy) return;
-  state.threadId = null;
+  document.getElementById('chat-input').value = '';
   document.getElementById('thread-chip').textContent = 'New Thread';
   resetGraphUI();
   document.getElementById('chat-feed').innerHTML = `
@@ -310,13 +323,15 @@ async function handleChatSubmit(e) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         message: msg,
-        thread_id: state.threadId,
         provider: state.selectedProvider,
         model: state.selectedModel,
       }),
     });
 
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    if (!resp.ok) {
+      const error = await resp.json().catch(() => ({}));
+      throw new Error(typeof error.detail === 'string' ? error.detail : 'Check your message and try again.');
+    }
 
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
@@ -356,7 +371,6 @@ async function handleChatSubmit(e) {
     removeElement(thinkingId);
     if (!finalResult) throw new Error('The request ended without a response. Please try again.');
     if (finalResult) {
-      state.threadId = finalResult.thread_id;
       document.getElementById('thread-chip').textContent = finalResult.thread_id;
       applyTraceToGraph(finalResult);
       appendAssistantResult(finalResult);
@@ -414,11 +428,17 @@ function appendAssistantResult(res) {
   const agents = (res.routing?.agents || []).map((a) => `<span class="meta-badge b-agent">${a.toUpperCase()} AGENT</span>`).join('');
   const trace = res.trace || {};
   const tokens = (trace.prompt_tokens || 0) + (trace.completion_tokens || 0);
+  const usage = trace.provider === 'local' ? 'Local · No model call'
+    : `${tokens} tok · ${escapeHtml(trace.model || '')} · $${Number(trace.estimated_cost_usd || 0).toFixed(4)} est.`;
 
   const citesHtml = (res.citations || []).length
-    ? `<div class="citations-strip">${res.citations
-        .map((c) => `<span class="cite-chip" title="${escapeHtml(c.title)}">📎 ${escapeHtml(c.citation)}</span>`)
-        .join('')}</div>`
+    ? `<details class="sources"><summary>View ${res.citations.length} retrieved policy sections</summary>
+        ${res.citations.map(c => `<article>
+          <span>${escapeHtml(c.department)} · ${escapeHtml(c.source_file)}</span>
+          <h4>${escapeHtml(c.section)}</h4>
+          <div>${renderMarkdown(c.content.split('\n').slice(1).join('\n'))}</div>
+          <small>Vector rank ${Number(c.dense_rank)} · BM25 rank ${Number(c.bm25_rank)} · Fusion score ${Number(c.score)}</small>
+        </article>`).join('')}</details>`
     : '';
 
   const toolsHtml = (res.tool_calls || []).length
@@ -428,12 +448,10 @@ function appendAssistantResult(res) {
   let hitlHtml = '';
   if (res.status === 'AWAITING_APPROVAL' && res.hitl_interrupt) {
     const h = res.hitl_interrupt;
-    const canApprove = state.user && (state.user.role === 'manager' || state.user.role === 'admin');
-    const cardId = `inline-hitl-${res.thread_id}`;
     hitlHtml = `
-      <div class="hitl-card" id="${cardId}">
+      <div class="hitl-card">
         <div class="hitl-title">
-          <span>⏸️ LangGraph interrupt() — Human-in-the-Loop Approval Required</span>
+          <span>Waiting for review</span>
           <span class="mono-chip">${escapeHtml(h.hitl_id || '')}</span>
         </div>
         <div style="font-size: 13px; color: #e2e8f0;">${escapeHtml(h.summary || h.title || '')}</div>
@@ -445,12 +463,8 @@ function appendAssistantResult(res) {
           <div class="hitl-kv"><span>Approver Role Required</span><strong>${escapeHtml((h.approver_role_required || 'manager').toUpperCase())}</strong></div>
         </div>
         <div class="hitl-actions">
-          ${
-            canApprove
-              ? `<button class="btn-approve" onclick="decideHITL('${res.thread_id}', 'approve', '${cardId}')">✅ Approve &amp; Commit to DB</button>
-                 <button class="btn-reject" onclick="decideHITL('${res.thread_id}', 'reject', '${cardId}')">❌ Reject Request</button>`
-              : `<div class="hitl-note">🔐 RBAC Gate: You are signed in as <strong>EMPLOYEE</strong>. Switch to <strong>Priya Deshmukh (Manager)</strong> in the top-right dropdown — or open the Approvals tab — to approve &amp; resume this LangGraph checkpoint!</div>`
-          }
+          <button class="btn-mini" onclick="switchTab('approvals')">View in approvals →</button>
+          <div class="hitl-note">Switch to a different ${h.approver_role_required === 'admin' ? 'admin' : 'manager or admin'} persona to review this request.</div>
         </div>
       </div>`;
   }
@@ -462,7 +476,7 @@ function appendAssistantResult(res) {
       <div class="msg-meta">
         <span class="meta-badge ${gClass}">🛡️ ${gStatus}</span>
         ${agents}
-        <span class="meta-badge b-stat">${trace.total_latency_ms || 0}ms · ${tokens} tok · ${escapeHtml(trace.model || '')} · $${Number(trace.estimated_cost_usd || 0).toFixed(4)} est.</span>
+        <span class="meta-badge b-stat">${trace.total_latency_ms || 0}ms · ${usage}</span>
       </div>
       <div class="msg-body">${renderMarkdown(res.answer)}</div>
       ${citesHtml}
@@ -473,38 +487,25 @@ function appendAssistantResult(res) {
   feed.scrollTop = feed.scrollHeight;
 }
 
-async function decideHITL(threadId, decision, cardId = null) {
+async function decideHITL(button, decision) {
+  const panel = button.closest('.panel-card');
+  const buttons = panel.querySelectorAll('button');
+  buttons.forEach(b => b.disabled = true);
   try {
-    const comment = decision === 'approve' ? 'Approved via AskCorp HITL gate.' : 'Rejected by reviewer.';
     const res = await apiFetch('/api/hitl/decide', {
       method: 'POST',
-      body: JSON.stringify({ thread_id: threadId, decision, comment }),
+      body: JSON.stringify({
+        thread_id: button.dataset.thread,
+        comment: panel.querySelector('input').value.trim(),
+        decision,
+      }),
     });
-    showToast(`HITL ${decision.toUpperCase()}D! LangGraph resumed via Command(resume=...)`);
-
-    if (cardId) {
-      const card = document.getElementById(cardId);
-      if (card) {
-        card.innerHTML = `<div style="font-weight:700; color:${decision === 'approve' ? '#6ee7b7' : '#fca5a5'};">${
-          decision === 'approve' ? '✅ Approved & Committed to SQLite via FastMCP!' : '❌ Rejected — Zero DB writes performed.'
-        }</div>`;
-      }
-      setNodeVisual('hitl_approval', 'done', decision.toUpperCase());
-      setNodeVisual('synthesizer', 'done', 'DONE');
-      appendAssistantResult({
-        status: 'COMPLETED',
-        answer: res.answer,
-        guardrail: { status: 'PASS' },
-        routing: { agents: ['hitl_resumed'] },
-        citations: [],
-        tool_calls: res.tool_calls || [],
-        trace: { total_latency_ms: 0, prompt_tokens: 0, completion_tokens: 0, model: 'LangGraph Resume' },
-      });
-    }
-
-    await Promise.all([refreshSnapshot(), loadApprovals(), loadObservability()]);
+    const record = res.hitl_result.db_result;
+    showToast(record ? `Approved · ${record.expense_id || record.request_id}` : 'Request rejected');
+    await Promise.all([refreshSnapshot(), loadApprovals()]);
   } catch (err) {
-    showToast('RBAC / HITL Error: ' + err.message);
+    showToast(err.message);
+    buttons.forEach(b => b.disabled = false);
   }
 }
 
@@ -601,13 +602,15 @@ async function loadApprovals() {
           <p style="font-size: 13.5px; margin-bottom: 12px;">${escapeHtml(item.summary)}</p>
           ${
             isPending
-              ? data.can_approve
+              ? item.can_decide
                 ? `<div class="hitl-actions">
-                    <button class="btn-approve" onclick="decideHITL('${item.thread_id}', 'approve')">✅ Approve &amp; Resume Graph</button>
-                    <button class="btn-reject" onclick="decideHITL('${item.thread_id}', 'reject')">❌ Reject</button>
+                    <input class="review-note" maxlength="500" aria-label="Reviewer note" placeholder="Reviewer note (optional)">
+                    <button class="btn-approve" data-thread="${escapeHtml(item.thread_id)}" onclick="decideHITL(this, 'approve')">Approve</button>
+                    <button class="btn-reject" data-thread="${escapeHtml(item.thread_id)}" onclick="decideHITL(this, 'reject')">Reject</button>
                   </div>`
-                : `<div class="hitl-note">Waiting for Manager / Admin approval...</div>`
-              : `<div class="app-sub">Decided by <strong>${escapeHtml(item.decided_by || '-')}</strong> at ${escapeHtml(item.decided_at || '-')}</div>`
+                : `<div class="hitl-note">Waiting for another ${item.payload.approver_role_required === 'admin' ? 'admin' : 'manager or admin'} to review.</div>`
+              : `<div class="app-sub">Decided by <strong>${escapeHtml(item.decided_by || '-')}</strong> at ${escapeHtml(item.decided_at || '-')}</div>
+                 <p>${escapeHtml(item.decision_comment)}</p>`
           }
         </div>`;
       })
@@ -621,12 +624,14 @@ async function loadApprovals() {
 // -------------------- Admin, Observability & Evals --------------------
 
 async function loadObservability() {
+  if (state.user?.role === "employee") return;
   try {
     const [obs, audit] = await Promise.all([
       apiFetch('/api/admin/observability'),
       apiFetch('/api/admin/audit-logs'),
     ]);
 
+    if (!state.user || state.user.role === 'employee') return;
     const lf = document.getElementById('langfuse-pill');
     lf.textContent = obs.langfuse_cloud_enabled ? '🟢 Langfuse Cloud Synced' : '🟡 Local Trace Explorer (Plug Langfuse keys in .env)';
 
@@ -652,7 +657,7 @@ async function loadObservability() {
           <div class="kpi-card"><div class="kpi-label">Overall Pass Rate</div><div class="kpi-val" style="color:#6ee7b7">${ev.pass_rate}%</div><div class="kpi-sub">${ev.passed_cases}/${ev.total_cases} cases</div></div>
           <div class="kpi-card"><div class="kpi-label">Routing Accuracy</div><div class="kpi-val">${ev.routing_accuracy}%</div><div class="kpi-sub">Supervisor Planner</div></div>
           <div class="kpi-card"><div class="kpi-label">Guardrail Accuracy</div><div class="kpi-val">${ev.guardrail_accuracy}%</div><div class="kpi-sub">Injection &amp; PII</div></div>
-          <div class="kpi-card"><div class="kpi-label">LLM-as-a-Judge</div><div class="kpi-val" style="color:#67e8f9">${ev.avg_groundedness} / 5</div><div class="kpi-sub">Avg Groundedness</div></div>
+          <div class="kpi-card"><div class="kpi-label">LLM-as-a-Judge</div><div class="kpi-val" style="color:#67e8f9">${ev.avg_groundedness ? ev.avg_groundedness + ' / 5' : 'N/A'}</div><div class="kpi-sub">Avg Groundedness</div></div>
         </div>
         <div class="table-wrap">
           <table>
@@ -665,7 +670,7 @@ async function loadObservability() {
                     <td>${escapeHtml(d.category)}</td>
                     <td><span class="meta-badge ${d.passed ? 'b-pass' : 'b-blocked'}">${d.passed ? 'PASS' : 'FAIL'}</span></td>
                     <td><code>${escapeHtml((d.actual_agents || []).join(', ') || 'blocked')}</code></td>
-                    <td><strong>${d.groundedness_score}/5</strong></td>
+                    <td><strong>${d.groundedness_score ? d.groundedness_score + '/5' : '—'}</strong></td>
                     <td>${escapeHtml(d.judge_reason || '')}</td>
                     <td>${d.latency_ms}ms</td>
                   </tr>`
@@ -676,7 +681,7 @@ async function loadObservability() {
         </div>`;
     } else {
       evalMeta.textContent = 'No eval run recorded yet';
-      evalBox.innerHTML = `<p style="font-size:13px; color: var(--text-muted);">Click <strong>Run 15-Case Golden Evals</strong> (as Manager or Admin) to benchmark routing accuracy, guardrail defense, HITL triggers, and LLM-as-a-Judge groundedness live!</p>`;
+      evalBox.innerHTML = `<p style="font-size:13px; color: var(--text-muted);">Click <strong>Run 15 local checks</strong> (as Manager or Admin) to benchmark routing accuracy, guardrail defense, approval gates and policy retrieval.</p>`;
     }
 
     // Traces Table
@@ -736,13 +741,13 @@ async function runGoldenEvals() {
   btn.textContent = '⏳ Running 15 Golden Evals...';
   try {
     const report = await apiFetch('/api/evals/run?limit=15', { method: 'POST' });
-    showToast(`Evals Complete: ${report.pass_rate}% Pass Rate · Judge ${report.avg_groundedness}/5`);
+    showToast(`Evals Complete: ${report.pass_rate}% Pass Rate · Local checks`);
     await loadObservability();
   } catch (err) {
     showToast('Eval Run Error: ' + err.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = '🧪 Run 15-Case Golden Evals';
+    btn.textContent = '🧪 Run 15 local checks';
   }
 }
 
@@ -840,3 +845,64 @@ async function loadMCPTools() {
 }
 
 window.addEventListener('DOMContentLoaded', initApp);
+
+// The preview and the graph call the same server-side policy validator.
+const expenseDialog = document.getElementById('expense-dialog');
+const expenseForm = document.getElementById('expense-form');
+const expenseAmount = document.getElementById('expense-amount');
+const expenseCategory = document.getElementById('expense-category');
+const expenseSend = document.getElementById('expense-send');
+const expensePreview = document.getElementById('expense-preview');
+const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0 });
+let previewVersion = 0;
+let previewTimer;
+
+function openExpense() {
+  expenseForm.reset();
+  document.getElementById('expense-note').textContent =
+    'Synthetic workspace · ' + (state.selectedProvider === 'local' ? 'No model call' : 'Sends a chat request to ' + state.selectedProvider);
+  expenseDialog.showModal();
+  updateExpense();
+}
+
+function updateExpense() {
+  const version = ++previewVersion;
+  clearTimeout(previewTimer);
+  expenseSend.disabled = true;
+  if (!expenseAmount.validity.valid) {
+    expensePreview.textContent = 'Enter a positive amount with up to two decimal places.';
+    return;
+  }
+  expensePreview.textContent = 'Checking the expense policy…';
+  previewTimer = setTimeout(async () => {
+    const params = new URLSearchParams({ category: expenseCategory.value, amount: expenseAmount.value });
+    try {
+      const policy = await apiFetch('/api/expenses/preview?' + params);
+      if (version !== previewVersion) return;
+      const limit = policy.standard_limit_inr;
+      const amount = policy.amount_inr;
+      const admin = policy.approver_role_required === 'admin';
+      const ratio = Math.round(100 * amount / limit);
+      expensePreview.innerHTML = `
+        <div class="expense-line"><strong>${inr.format(amount)}</strong><span>Standard limit ${inr.format(limit)}</span></div>
+        <meter min="0" max="${limit}" value="${Math.min(amount, limit)}" aria-label="Amount relative to standard limit"></meter>
+        <div class="expense-line"><span>${ratio}% of limit</span>
+        <b>${amount > limit ? inr.format(amount - limit) + ' over' : inr.format(limit - amount) + ' remaining'}</b></div>
+        <p class="${admin ? 'review-admin' : 'review-manager'}">${admin ? 'Admin review required' : 'Manager approval required'}</p>
+        <small>${amount > 10000 ? 'High-value claim · Itemized receipt required by policy.' : 'Preview only. No ledger entry until approval.'}</small>`;
+      const ownReview = admin && state.user.role === 'admin';
+      if (ownReview) expensePreview.querySelector('small').textContent = 'Switch to an employee to request admin review.';
+      expenseSend.disabled = ownReview;
+    } catch (err) {
+      if (version === previewVersion) expensePreview.textContent = err.message;
+    }
+  }, 150);
+}
+
+expenseForm.addEventListener('input', updateExpense);
+expenseForm.addEventListener('submit', event => {
+  event.preventDefault();
+  if (expenseSend.disabled || state.busy) return;
+  expenseDialog.close();
+  sendPreset(`Submit my ₹${expenseAmount.valueAsNumber.toFixed(2)} ${expenseCategory.value} expense for approval.`);
+});
