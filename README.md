@@ -4,9 +4,216 @@ Ask about time off, check a VPN incident or submit an expense in one place. AskC
 
 **Runs locally without API keys.** Connect a language model when you need one. The same tools, policy checks and approvals work in either mode.
 
-![AskCorp home with a question box, recent activity, time off balances and VPN status](docs/screenshots/local-workspace.jpg)
+[Watch the demos](#demo-library) · [Quick start](#quick-start) · [Try an approval](#try-an-approval) · [Connect a model](#connect-a-model) · [How it works](#how-it-works) · [Tests](#tests)
 
-[Quick start](#quick-start) · [Try an approval](#try-an-approval) · [Connect a model](#connect-a-model) · [How it works](#how-it-works) · [Tests](#tests)
+![AskCorp home. 1 Choose an answer mode and ask a question. 2 Start a task. 3 Follow up on recent activity.](docs/screenshots/local-workspace.jpg)
+
+## Demo library
+
+These 18 short recordings use the running app and sample records. Each clip covers one task with on-screen instructions. Expand a title to see the animated preview or open its MP4 for playback controls.
+
+### Human in the loop
+
+**Watch a manager approve a claim · 12 seconds**
+
+Murtuza submits a ₹4,500 meal expense. The workflow pauses. Priya checks the amount, adds a note and approves the claim. Only then does the expense appear in the ledger.
+
+[![Priya opens Approvals, reviews the claim, leaves a note and approves the expense](docs/demos/approval.webp)](docs/demos/approval.mp4?raw=true)
+
+[Open the manager approval video](docs/demos/approval.mp4?raw=true) · [Try it yourself](#try-an-approval)
+
+<details>
+<summary><strong>Preview and submit an expense</strong> · 13s</summary>
+
+Compare a ₹12,500 claim with one for ₹4,500 and see which reviewer each needs.
+
+[![Preview and submit an expense](docs/demos/expense.webp)](docs/demos/expense.mp4?raw=true)
+
+[Open MP4 · 13s](docs/demos/expense.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Reject an above-limit claim as an admin</strong> · 12s</summary>
+
+Arjun asks for an itemized receipt. The rejection leaves the ledger unchanged.
+
+[![Reject an above-limit claim as an admin](docs/demos/decline.webp)](docs/demos/decline.mp4?raw=true)
+
+[Open MP4 · 12s](docs/demos/decline.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Find an approval in the audit log</strong> · 7s</summary>
+
+Match a decision to the reviewer, timestamp and request ID.
+
+[![Find an approval in the audit log](docs/demos/audit.webp)](docs/demos/audit.mp4?raw=true)
+
+[Open MP4 · 7s](docs/demos/audit.mp4?raw=true)
+
+</details>
+
+### Employee workspace
+
+<details>
+<summary><strong>Sign in with a demo profile</strong> · 7s</summary>
+
+Choose an employee, find local search and locate the profile switcher.
+
+[![Sign in with a demo profile](docs/demos/signin.webp)](docs/demos/signin.mp4?raw=true)
+
+[Open MP4 · 7s](docs/demos/signin.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Follow one question through HR and IT</strong> · 12s</summary>
+
+Open the routing step to see how AskCorp checks leave and VPN status together.
+
+[![Follow one question through HR and IT](docs/demos/workflow.webp)](docs/demos/workflow.mp4?raw=true)
+
+[Open MP4 · 12s](docs/demos/workflow.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Check leave balances</strong> · 7s</summary>
+
+Compare the time off panel with the balances returned by HR.
+
+[![Check leave balances](docs/demos/balance.webp)](docs/demos/balance.mp4?raw=true)
+
+[Open MP4 · 7s](docs/demos/balance.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Request time off</strong> · 13s</summary>
+
+Select casual leave, a start date and two days. Follow the request to manager review.
+
+[![Request time off](docs/demos/leave.webp)](docs/demos/leave.mp4?raw=true)
+
+[Open MP4 · 13s](docs/demos/leave.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Check the VPN</strong> · 6s</summary>
+
+Inspect service latency, read the incident note and find the suggested workaround.
+
+[![Check the VPN](docs/demos/vpn.webp)](docs/demos/vpn.mp4?raw=true)
+
+[Open MP4 · 6s](docs/demos/vpn.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Inspect service health</strong> · 7s</summary>
+
+Follow the home screen warning to the affected service in the full list.
+
+[![Inspect service health](docs/demos/services.webp)](docs/demos/services.mp4?raw=true)
+
+[Open MP4 · 7s](docs/demos/services.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Open a P2 support ticket</strong> · 10s</summary>
+
+Create a VPN incident, find the ticket ID and track it in Recent activity.
+
+[![Open a P2 support ticket](docs/demos/ticket.webp)](docs/demos/ticket.mp4?raw=true)
+
+[Open MP4 · 10s](docs/demos/ticket.mp4?raw=true)
+
+</details>
+
+### Policies and privacy
+
+<details>
+<summary><strong>Search the policy library</strong> · 9s</summary>
+
+Find the paternity leave section and see the source document.
+
+[![Search the policy library](docs/demos/policy.webp)](docs/demos/policy.mp4?raw=true)
+
+[Open MP4 · 9s](docs/demos/policy.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Verify an answer against its sources</strong> · 8s</summary>
+
+Expand Sources to compare a hybrid work answer with the original policy.
+
+[![Verify an answer against its sources](docs/demos/sources.webp)](docs/demos/sources.mp4?raw=true)
+
+[Open MP4 · 8s](docs/demos/sources.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Add a policy as a manager</strong> · 13s</summary>
+
+Save a Markdown policy about mentoring hours and find it in the library.
+
+[![Add a policy as a manager](docs/demos/add-policy.webp)](docs/demos/add-policy.mp4?raw=true)
+
+[Open MP4 · 13s](docs/demos/add-policy.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Inspect a masked email</strong> · 8s</summary>
+
+Select Privacy to check what was removed before routing the sample question.
+
+[![Inspect a masked email](docs/demos/masking.webp)](docs/demos/masking.mp4?raw=true)
+
+[Open MP4 · 8s](docs/demos/masking.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>See a blocked request</strong> · 6s</summary>
+
+Run the built-in safety example and see the workflow stop at the privacy check.
+
+[![See a blocked request](docs/demos/blocked.webp)](docs/demos/blocked.mp4?raw=true)
+
+[Open MP4 · 6s](docs/demos/blocked.mp4?raw=true)
+
+</details>
+
+### Reviewer tools
+
+<details>
+<summary><strong>Inspect a previous workflow</strong> · 8s</summary>
+
+Expand a request in Activity and inspect the records checked by the HR agent.
+
+[![Inspect a previous workflow](docs/demos/history.webp)](docs/demos/history.mp4?raw=true)
+
+[Open MP4 · 8s](docs/demos/history.mp4?raw=true)
+
+</details>
+
+<details>
+<summary><strong>Run the 15 local evaluation cases</strong> · 8s</summary>
+
+Open the evaluation report to compare routing and results across cases.
+
+[![Run the 15 local evaluation cases](docs/demos/evals.webp)](docs/demos/evals.mp4?raw=true)
+
+[Open MP4 · 8s](docs/demos/evals.mp4?raw=true)
+
+</details>
 
 ## Quick start
 
@@ -23,15 +230,17 @@ python -m uvicorn app.main:app --port 8000
 
 On Windows PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`. For Docker, copy [`.env.example`](.env.example) to `.env` and run `docker compose up --build` instead of the Python setup.
 
-Open [localhost:8000](http://localhost:8000) and choose **Murtuza Chawala**. Select **More → Check leave and VPN together**. Expand **Sources** to read the retrieved sections or **Execution details** to inspect routing, timings and tool results.
+Open [localhost:8000](http://localhost:8000) and choose **Murtuza Chawala**. Select **More → Check leave and VPN together**. Select **Routing** to see which agents handled the question. Each step shows its own timing. Expand **Sources** for policy text or **Execution details** for tool results.
 
-![One question answered by the HR and IT agents, with expandable sources and execution details](docs/screenshots/answer.jpg)
+![Workflow guide. 1 Inspect routing and step timings. 2 Read the combined HR and IT answer. 3 Expand the sources.](docs/screenshots/answer.jpg)
 
 ## Try an approval
 
 1. Open **Preview expense**, keep **Client Meals** selected and enter **₹12,500**. The preview shows the ₹5,000 limit and who can approve the claim. It leaves the ledger untouched.
 2. Change the amount to **₹4,500** and select **Request approval**. Open **Approvals** to see the pending request.
 3. Switch to **Priya Deshmukh** using the profile menu. Add a note and approve or reject the request. Switch back to Murtuza to see the decision.
+
+![Manager approval guide. 1 Compare the amount with the limit. 2 Check that the expense is on hold. 3 Add a note and decide.](docs/screenshots/approval.jpg)
 
 Only a different reviewer can decide. Managers can handle standard claims. Claims above the category limit or ₹10,000 require an admin such as **Arjun Mehta**. Leave requests also wait for review. IT tickets open immediately.
 
@@ -123,7 +332,7 @@ python -m playwright install chromium
 python scripts/check_workspace.py
 ```
 
-Set `CAPTURE=1` when running the browser script to refresh the four README screenshots from the app.
+Set `CAPTURE=1` when running the browser script to refresh the three annotated desktop screenshots and two mobile screenshots. The numbered callouts appear only during capture.
 
 Managers and admins can run **Activity → Run 15 local checks** or `POST /api/evals/run`. The [evaluation suite](evals/run_evals.py) checks routing, privacy handling, expected content, citations and approval behavior using temporary records. Only the report is saved. Local checks skip model grading.
 
