@@ -8,7 +8,7 @@ function drawLandscape(canvas) {
   let seed = 271;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const { sin, cos, PI } = Math;
-  ctx.fillStyle = '#e9885d';
+  ctx.fillStyle = '#ff702e';
   ctx.beginPath();
   ctx.arc(401, 75, 44, 0, 2 * PI);
   ctx.fill();
@@ -71,7 +71,7 @@ function drawLandscape(canvas) {
       [510, 51],
       [600, 92],
     ],
-    '#c6d5c8',
+    '#a6d9df',
     1.3,
     0,
   );
@@ -86,7 +86,7 @@ function drawLandscape(canvas) {
       [500, 111],
       [600, 62],
     ],
-    '#90aea0',
+    '#6dc5b6',
     1,
     6,
   );
@@ -100,7 +100,7 @@ function drawLandscape(canvas) {
       [425, 177],
       [600, 116],
     ],
-    '#638d80',
+    '#21a594',
     0.62,
     11,
   );
@@ -113,7 +113,7 @@ function drawLandscape(canvas) {
       [504, 116],
       [600, 82],
     ],
-    '#356959',
+    '#057c76',
     0.65,
     25,
   );
@@ -128,11 +128,11 @@ function drawLandscape(canvas) {
       [535, 136],
       [600, 130],
     ],
-    '#184d41',
+    '#004c51',
     0.38,
     21,
   );
-  ctx.fillStyle = '#184d41';
+  ctx.fillStyle = '#004c51';
   for (const [x, y, h] of [
     [485, 171, 50],
     [510, 168, 81],
@@ -144,7 +144,7 @@ function drawLandscape(canvas) {
     [203, 180, 31],
   ])
     pine(x, y, h);
-  ctx.strokeStyle = '#244d42';
+  ctx.strokeStyle = '#064a56';
   ctx.lineWidth = 1.45;
   for (const [x, y, w] of [
     [231, 66, 10],
@@ -160,7 +160,7 @@ function drawLandscape(canvas) {
   ctx.globalCompositeOperation = 'source-atop';
   for (let i = 0; i < 51000; i++) {
     ctx.fillStyle = random() < 0.55 ? '#fbfaef' : '#153c34';
-    ctx.globalAlpha = random() * 0.26;
+    ctx.globalAlpha = random() * 0.22;
     ctx.fillRect(random() * 600, random() * 190, 1.2, 1.2);
   }
 }

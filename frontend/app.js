@@ -1,6 +1,10 @@
 const byId = (id) => document.getElementById(id);
 const state = { user: null, busy: false, models: [], snapshot: null, epoch: 0 };
 const icons = {
+  check: 'M5 12l5 5L20 6',
+  clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2',
+  shield: 'M12 2L3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6',
+  route: 'M3 12h4c5 0 3-7 9-7h5m-4-3 4 3-4 4M7 12c5 0 3 7 9 7h5m-4-4 4 4-4 3',
   help: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 2.8q-1 .3-1 2M12 17h.01',
   down: 'm6 9 6 6 6-6',
   right: 'm9 6 6 6-6 6',
@@ -200,21 +204,135 @@ function startNewThread() {
   byId('chat-input').value = '';
   byId('chat-feed').replaceChildren();
   byId('tab-chat').classList.remove('chatting');
+  if (!byId('tab-chat').hidden) window.scrollTo(0, 0);
 }
 function sendPreset(text) {
   byId('chat-input').value = text;
   byId('chat-form').requestSubmit();
 }
 const stages = {
-  guardrail: 'Privacy check',
+  guardrail: 'Privacy',
   supervisor: 'Routing',
   hr_agent: 'HR',
   it_agent: 'IT support',
   finance_agent: 'Finance',
   general_agent: 'General',
-  hitl_approval: 'Review',
+  hitl_approval: 'Approval',
   synthesizer: 'Answer',
 };
+const stepIcons = {
+  guardrail: 'shield',
+  supervisor: 'route',
+  hr_agent: 'calendar',
+  it_agent: 'wifi',
+  finance_agent: 'receipt',
+  general_agent: 'book',
+  hitl_approval: 'clock',
+  synthesizer: 'check',
+};
+
+function stepNote({ node, status, details = {} }) {
+  const d = details || {};
+  if (node === 'guardrail') {
+    if (status === 'BLOCKED') return d.reason || 'Request stopped before routing.';
+    if (status === 'PII_REDACTED')
+      return 'Masked ' + (d.redacted_pii || []).map(titleCase).join(', ') + ' before routing.';
+    return 'The request passed the privacy and safety checks.';
+  }
+  if (node === 'supervisor')
+    return 'Sent to ' + (d.agents || []).map((a) => stages[a + '_agent'] || a).join(' and ') + '.';
+  if (node === 'hitl_approval')
+    return d.role === 'admin'
+      ? 'Waiting for a different admin to review this request.'
+      : 'Waiting for a manager or admin to review this request.';
+  if (node === 'synthesizer') return 'Assembled the final answer from the completed steps.';
+  const facts = [];
+  if (d.mcp_tools) facts.push('Checked leave balances and previous requests.');
+  if (d.services_checked != null) facts.push('Services checked · ' + d.services_checked);
+  if (d.ticket_id) facts.push('Created ticket ' + d.ticket_id + '.');
+  if (d.validation) facts.push('Standard limit · ' + inr.format(d.validation.standard_limit_inr));
+  if (d.rag_chunks != null) facts.push('Policy sections retrieved · ' + d.rag_chunks);
+  return facts.join('   ') || titleCase(status);
+}
+
+function workflow(spans, { duration, review, live = false } = {}) {
+  const steps = [...spans];
+  if (review)
+    steps.push({
+      node: 'hitl_approval',
+      status: 'PENDING',
+      details: { role: review.approver_role_required },
+    });
+  const label = live ? 'Working…' : duration + ' ms';
+  const items = steps
+    .map((s) => {
+      const { node, status } = s;
+      const name = stages[node] || node;
+      const timing =
+        s.latency_ms == null ? titleCase(status) : (s.latency_ms === 0 ? '<1' : Number(s.latency_ms)) + ' ms';
+      const caption =
+        {
+          BLOCKED: 'Blocked',
+          PII_REDACTED: 'Masked',
+          TICKET_CREATED: 'Ticket opened',
+          HITL_PROPOSED: 'Submitted',
+        }[status] || timing;
+      const tone = status === 'BLOCKED' ? 'blocked' : node;
+      const inside = `<span class="step-icon">${icon(stepIcons[node] || 'layers')}</span>
+      <strong>${escapeHtml(name)}</strong><small>${escapeHtml(caption)}</small>`;
+      return `<li class="${escapeHtml(tone)}">${
+        live
+          ? `<div>${inside}</div>`
+          : `<button type="button" aria-expanded="false" data-note="${escapeHtml(stepNote(s))}" title="Inspect ${escapeHtml(name)}">${inside}</button>`
+      }</li>`;
+    })
+    .join('');
+  return `<section class="workflow${live ? ' streaming' : ''}" aria-label="Request workflow">
+    <div class="flow-heading"><strong>Workflow</strong><span>${live ? '' : 'Select a step · '}${escapeHtml(label)}</span></div>
+    <ol>${items}</ol><p class="step-note" aria-live="polite" hidden></p></section>`;
+}
+
+document.addEventListener('click', (event) => {
+  const selected = event.target.closest('.workflow button');
+  if (!selected) return;
+  const box = selected.closest('.workflow');
+  const show = selected.getAttribute('aria-expanded') !== 'true';
+  box
+    .querySelectorAll('button')
+    .forEach((button) => button.setAttribute('aria-expanded', String(show && button === selected)));
+  const note = box.querySelector('.step-note');
+  note.hidden = !show;
+  note.textContent = show ? selected.dataset.note : '';
+});
+
+function decisionTrack(item) {
+  const pending = item.status === 'PENDING';
+  const declined = item.status === 'REJECTED';
+  const role = item.payload.approver_role_required === 'admin' ? 'Admin' : 'Manager';
+  const steps = [
+    ['check', 'Submitted', 'done'],
+    [
+      pending ? 'clock' : declined ? 'close' : 'check',
+      pending ? role + ' review' : titleCase(item.status),
+      pending ? 'waiting' : declined ? 'declined' : 'done',
+    ],
+    [
+      pending ? 'lock' : declined ? 'close' : 'check',
+      pending
+        ? 'On hold'
+        : declined
+          ? 'No changes'
+          : item.payload.action_type === 'HR_LEAVE_SUBMIT'
+            ? 'Balance updated'
+            : 'Expense recorded',
+      pending || declined ? 'held' : 'done',
+    ],
+  ];
+  return `<ol class="review-path" aria-label="Approval progress">${steps
+    .map(([symbol, label, tone]) => `<li class="${tone}">${icon(symbol)}${escapeHtml(label)}</li>`)
+    .join('')}</ol>`;
+}
+
 async function streamAnswer(message, progress) {
   const resp = await fetch('/api/chat/stream', {
     method: 'POST',
@@ -222,6 +340,7 @@ async function streamAnswer(message, progress) {
     body: JSON.stringify({ message, provider: state.selectedProvider, model: state.selectedModel }),
   });
   if (!resp.ok) throw new Error('Unable to send your question. Check the selected mode or sign in again.');
+  const completed = [];
   const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '',
     result;
@@ -237,8 +356,13 @@ async function streamAnswer(message, progress) {
       const payload = JSON.parse(line.slice(6));
       if (event === 'event: error') throw new Error(payload.detail);
       if (event === 'event: result') result = payload;
-      if (event === 'event: span')
-        progress.textContent = (stages[payload.node] || payload.node) + ' complete…';
+      if (event === 'event: stage') {
+        progress.innerHTML = workflow([{ node: payload.node, status: 'RUNNING' }], { live: true });
+      }
+      if (event === 'event: span') {
+        completed.push(payload);
+        progress.innerHTML = workflow(completed, { live: true });
+      }
     }
   }
   if (!result) throw new Error('The connection closed early. Check recent activity before retrying.');
@@ -270,7 +394,7 @@ function displayAnswer(result) {
         `<div class="between"><span>${escapeHtml(stages[s.node] || s.node)}</span><small>${escapeHtml(s.status)} · ${Number(s.latency_ms)} ms</small></div>`,
     )
     .join('');
-  return `<div class="msg-body">${renderMarkdown(result.answer)}</div>${review}${sources}<details><summary>Execution details · ${trace.total_latency_ms} ms</summary><p>${escapeHtml(trace.model)} · ${trace.prompt_tokens + trace.completion_tokens} tokens</p>${spans}<p>${escapeHtml(result.routing.reasoning)}</p><pre>${escapeHtml(JSON.stringify(tools, null, 2))}</pre></details>`;
+  return `${workflow(trace.spans, { duration: trace.total_latency_ms, review: request })}<div class="msg-body">${renderMarkdown(result.answer)}</div>${review}${sources}<details><summary>Execution details · ${trace.total_latency_ms} ms</summary><p>${escapeHtml(trace.model)} · ${trace.prompt_tokens + trace.completion_tokens} tokens</p>${spans}<p>${escapeHtml(result.routing.reasoning)}</p><pre>${escapeHtml(JSON.stringify(tools, null, 2))}</pre></details>`;
 }
 byId('chat-form').onsubmit = async (event) => {
   event.preventDefault();
@@ -284,7 +408,12 @@ byId('chat-form').onsubmit = async (event) => {
   turn.className = 'turn';
   turn.innerHTML = `<div class="question">${escapeHtml(message)}</div><div class="response"><img src="/static/mark.svg" alt="AskCorp"><div>Checking your request…</div></div>`;
   byId('chat-feed').append(turn);
-  turn.scrollIntoView({ block: 'nearest' });
+  // Keep the newest question and its workflow together, including on small screens.
+  const revealTurn = () => {
+    if (byId('chat-feed').firstElementChild === turn) window.scrollTo(0, 0);
+    else turn.scrollIntoView({ block: 'start' });
+  };
+  revealTurn();
   const answer = turn.querySelector('.response div');
   try {
     const result = await streamAnswer(message, answer);
@@ -295,7 +424,7 @@ byId('chat-form').onsubmit = async (event) => {
   } finally {
     state.busy = false;
     syncComposer();
-    if (!byId('tab-chat').hidden) turn.scrollIntoView({ block: 'nearest' });
+    if (!byId('tab-chat').hidden) revealTurn();
   }
 };
 function recordRows(items) {
@@ -369,10 +498,12 @@ function showRecords() {
 function showServices() {
   if (!state.snapshot) return;
   byId('records-title').textContent = 'Service status';
-  byId('record-list').innerHTML = state.snapshot.it_services
+  const operational = (service) => service.status === 'OPERATIONAL';
+  byId('record-list').innerHTML = [...state.snapshot.it_services]
+    .sort((a, b) => Number(operational(a)) - Number(operational(b)))
     .map(
       (s) =>
-        `<article><h3>${escapeHtml(s.name)}</h3><small>${escapeHtml(titleCase(s.status))} · ${s.latency_ms} ms</small><p>${escapeHtml(s.incident_note)}</p></article>`,
+        `<article><h3>${escapeHtml(s.name)}</h3><small><span class="dot ${operational(s) ? 'good' : ''}"></span> ${escapeHtml(titleCase(s.status))} · ${s.latency_ms} ms</small><p>${escapeHtml(s.incident_note)}</p></article>`,
     )
     .join('');
   byId('records').showModal();
@@ -461,6 +592,7 @@ async function loadApprovals() {
             <span class="meta-badge ${statusCls}">${escapeHtml(titleCase(item.status))}</span>
           </div>
           <p>${escapeHtml(requestSummary(item.payload))}</p>
+          ${decisionTrack(item)}
           ${
             isPending
               ? item.can_decide
@@ -519,19 +651,16 @@ async function loadObservability() {
             d.judge_reason,
           ]),
         )}</div></details>`;
-    byId('traces-table-wrap').innerHTML = table(
-      ['Trace', 'User', 'Query', 'Mode', 'Privacy', 'Execution', 'Tokens', 'Time'],
-      obs.recent_traces.map((t) => [
-        t.trace_id,
-        t.user_email,
-        t.query,
-        t.model,
-        t.guardrail_status,
-        t.spans.map((s) => (stages[s.node] || s.node) + ' ' + s.latency_ms + 'ms').join(' → '),
-        t.prompt_tokens + t.completion_tokens,
-        t.total_latency_ms + ' ms',
-      ]),
-    );
+    byId('traces-table-wrap').innerHTML =
+      obs.recent_traces
+        .map(
+          (t) =>
+            `<details class="trace"><summary>${escapeHtml(t.query || 'Blocked request')} · ${Number(t.total_latency_ms)} ms</summary>
+      <small>${escapeHtml(t.user_email)} · ${escapeHtml(t.model)} · ${escapeHtml(t.guardrail_status)} · ${Number(t.prompt_tokens) + Number(t.completion_tokens)} tokens</small>
+      ${workflow(t.spans, { duration: t.total_latency_ms })}
+      <small>${escapeHtml(t.trace_id)}</small></details>`,
+        )
+        .join('') || '<p>No questions yet.</p>';
     byId('audit-table-wrap').innerHTML = table(
       ['Timestamp', 'Reviewer', 'Role', 'Action', 'Resource', 'Status'],
       audit.logs.map((a) => [a.timestamp, a.actor_email, a.actor_role, a.action, a.resource, a.status]),
@@ -644,6 +773,7 @@ function openExpense() {
 function updateExpense() {
   const version = ++previewVersion;
   clearTimeout(previewTimer);
+  expensePreview.classList.remove('above-limit');
   expenseSend.disabled = true;
   if (!expenseAmount.validity.valid) {
     expensePreview.textContent = 'Enter a positive amount with up to two decimal places.';
@@ -659,6 +789,7 @@ function updateExpense() {
       const amount = policy.amount_inr;
       const admin = policy.approver_role_required === 'admin';
       const ratio = Math.round((100 * amount) / limit);
+      expensePreview.classList.toggle('above-limit', admin);
       expensePreview.innerHTML = `
         <div class="expense-line"><strong>${inr.format(amount)}</strong><span>Standard limit ${inr.format(limit)}</span></div>
         <meter min="0" max="${limit}" value="${Math.min(amount, limit)}" aria-label="Amount relative to standard limit"></meter>
